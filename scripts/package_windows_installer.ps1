@@ -59,7 +59,13 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 function Invoke-Cargo {
     param([string[]]$CargoArgs)
     Write-Host "    cargo $($CargoArgs -join ' ')"
-    & cargo @CargoArgs
+    # Bypass sccache: on a fresh target/dist, Bevy's rustc command lines
+    # exceed Windows' 32 767-character limit and sccache 0.19 fails with os
+    # error 206, where cargo alone copes. Restored so the caller's shell
+    # keeps its wrapper.
+    $savedWrapper = $env:RUSTC_WRAPPER
+    $env:RUSTC_WRAPPER = ''
+    try { & cargo @CargoArgs } finally { $env:RUSTC_WRAPPER = $savedWrapper }
     if ($LASTEXITCODE -ne 0) { throw "cargo $($CargoArgs -join ' ') failed" }
 }
 

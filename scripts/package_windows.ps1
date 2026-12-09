@@ -25,7 +25,13 @@ if (-not $WithSpice) {
 }
 
 Write-Host "[1/2] Building release binary (cargo $($buildArgs -join ' '))"
-& cargo @buildArgs
+# Bypass sccache: on a fresh target/dist, Bevy's rustc command lines exceed
+# Windows' 32 767-character limit and sccache 0.19 fails with os error 206,
+# where cargo alone copes. Restored afterwards, since a dot-sourced or
+# same-session run would otherwise leave sccache off in the caller's shell.
+$savedWrapper = $env:RUSTC_WRAPPER
+$env:RUSTC_WRAPPER = ''
+try { & cargo @buildArgs } finally { $env:RUSTC_WRAPPER = $savedWrapper }
 if ($LASTEXITCODE -ne 0) {
     throw 'cargo build failed'
 }
