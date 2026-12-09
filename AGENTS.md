@@ -48,14 +48,15 @@ cargo test <test_name> --no-default-features
 
 ### Build cache and disk management
 
-[sccache](https://github.com/mozilla/sccache) is configured as the compiler wrapper in
-`.cargo/config.toml`. It caches compiled crate artefacts and shares them across all Rust
-projects on the machine, cutting rebuild times significantly. Install it once:
-
-```bash
-brew install sccache          # macOS
-cargo install sccache         # other platforms
-```
+[sccache](https://github.com/mozilla/sccache) is **not** configured as the compiler
+wrapper. With sccache 0.19.0 and Cargo 1.100.1, every fresh build on Windows failed under
+it at `bevy_egui` with `The filename or extension is too long. (os error 206)` (verified
+2026-12-09: debug, release, `dist` and clippy, both feature sets). Cargo gives every
+dependency its own `-L dependency=...\build\<crate>\<hash>\out` entry, which pushes that
+crate's `rustc` command past Windows' 32 767-character limit; cargo without a wrapper
+copes, sccache does not. On macOS or Linux you can opt in per shell with
+`RUSTC_WRAPPER=sccache`; don't put it back in `.cargo/config.toml` without a fresh
+Windows build passing under it.
 
 [cargo-sweep](https://github.com/holmgr/cargo-sweep) prunes stale build artefacts without
 a full `cargo clean`. Install once, then run periodically:
