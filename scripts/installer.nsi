@@ -181,11 +181,19 @@ Section "Install" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "${APP_REG_KEY}" "EstimatedSize" "$0"
 
-  ; Kick off background texture download. Fire-and-forget; user can launch
+  ; Kick off both background texture downloads (they write disjoint files, so
+  ; running them in parallel is safe). Fire-and-forget; user can launch
   ; the app immediately. Missing textures degrade to plain colours, and
   ; will appear on the next app launch once the download finishes.
   DetailPrint "Starting background texture download..."
-  Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\scripts\download_textures_solar_system_scope.ps1"'
+  ; Prefer PowerShell 7 when installed; Windows PowerShell 5.1 ships with every
+  ; Windows 10/11, so it is the fallback.
+  SearchPath $0 "pwsh.exe"
+  ${If} $0 == ""
+    StrCpy $0 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ${EndIf}
+  Exec '"$0" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\scripts\download_textures_solar_system_scope.ps1"'
+  Exec '"$0" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\scripts\download_textures_minor_bodies_science.ps1"'
 SectionEnd
 
 ; -- Uninstall ---------------------------------------------------------------
