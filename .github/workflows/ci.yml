@@ -33,9 +33,6 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.5
-
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
 
@@ -100,9 +97,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
-      - name: Install sccache
-        uses: mozilla-actions/sccache-action@v0.0.5
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -237,12 +231,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ${{ matrix.image }}
-
-    # These distro containers install Rust via rustup but not sccache, so the
-    # `rustc-wrapper = "sccache"` from .cargo/config.toml would fail to spawn.
-    # Empty RUSTC_WRAPPER overrides the config and disables the wrapper here.
-    env:
-      RUSTC_WRAPPER: ""
 
     steps:
       - name: Checkout
