@@ -31,8 +31,8 @@ else
   printf '\n[4/6] FAST=1 -> skipping tests\n'
 fi
 
-printf '\n[5/6] cargo build --release\n'
-cargo build --release
+printf '\n[5/6] cargo build --profile dist\n'
+cargo build --profile dist
 
 if [[ ! -f "${PROJECT_ROOT}/assets/icon/AppIcon.icns" ]]; then
   printf '\nIcon not found, generating icon assets...\n'
@@ -43,7 +43,7 @@ printf '\n[6/6] Building app bundle\n'
 rm -rf "${BUNDLE_ROOT}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
-cp "${PROJECT_ROOT}/target/release/solar-navigator" "${MACOS_DIR}/solar-navigator"
+cp "${PROJECT_ROOT}/target/dist/solar-navigator" "${MACOS_DIR}/solar-navigator"
 chmod +x "${MACOS_DIR}/solar-navigator"
 
 cp "${PROJECT_ROOT}/assets/icon/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"

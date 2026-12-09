@@ -15,7 +15,7 @@ $distRoot      = Join-Path $projectRoot 'dist/windows'
 $stageDir      = Join-Path $distRoot ("{0}-{1}-installer-stage" -f $appSlug, $version)
 $installerPath = Join-Path $distRoot ("{0}-{1}-win64-setup.exe" -f $appSlug, $version)
 $nsiScript     = Join-Path $scriptDir 'installer.nsi'
-$cargoTarget   = Join-Path $projectRoot "target/release/$appSlug.exe"
+$cargoTarget   = Join-Path $projectRoot "target/dist/$appSlug.exe"
 
 # --- Locate makensis ------------------------------------------------------
 if (-not $NsisPath) {
@@ -65,13 +65,13 @@ function Invoke-Cargo {
 
 # --- 1. Build fallback binary --------------------------------------------
 Write-Host '[1/5] Building fallback (analytic) release binary'
-Invoke-Cargo -CargoArgs @('build', '--release', '--no-default-features')
+Invoke-Cargo -CargoArgs @('build', '--profile', 'dist', '--no-default-features')
 if (-not (Test-Path $cargoTarget)) { throw "Fallback build did not produce $cargoTarget" }
 Copy-Item $cargoTarget (Join-Path $stageDir 'solar-navigator-fallback.exe') -Force
 
 # --- 2. Build SPICE binary -----------------------------------------------
 Write-Host '[2/5] Building realistic (SPICE) release binary'
-Invoke-Cargo -CargoArgs @('build', '--release')
+Invoke-Cargo -CargoArgs @('build', '--profile', 'dist')
 if (-not (Test-Path $cargoTarget)) { throw "SPICE build did not produce $cargoTarget" }
 Copy-Item $cargoTarget (Join-Path $stageDir 'solar-navigator-spice.exe') -Force
 

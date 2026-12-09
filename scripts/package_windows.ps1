@@ -14,12 +14,12 @@ $version = (Select-String -Path 'Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"'
 
 $distRoot = Join-Path $projectRoot 'dist/windows'
 $stageDir = Join-Path $distRoot ("{0}-{1}-win64" -f $appSlug, $version)
-$binaryPath = Join-Path $projectRoot "target/release/$appSlug.exe"
+$binaryPath = Join-Path $projectRoot "target/dist/$appSlug.exe"
 $zipPath = Join-Path $distRoot ("{0}-{1}-win64.zip" -f $appSlug, $version)
 
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
-$buildArgs = @('build', '--release')
+$buildArgs = @('build', '--profile', 'dist')
 if (-not $WithSpice) {
     $buildArgs += '--no-default-features'
 }
