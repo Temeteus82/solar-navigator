@@ -17,12 +17,12 @@ DIST_ROOT="${PROJECT_ROOT}/dist/linux"
 PACKAGE_ROOT="${DIST_ROOT}/${APP_SLUG}-${VERSION}-linux-x86_64"
 DEB_ROOT="${DIST_ROOT}/deb-root"
 APPDIR_ROOT="${DIST_ROOT}/AppDir"
-BINARY_SRC="${PROJECT_ROOT}/target/release/${APP_SLUG}"
+BINARY_SRC="${PROJECT_ROOT}/target/dist/${APP_SLUG}"
 ICON_SRC="${PROJECT_ROOT}/assets/icon/AppIcon.iconset/icon_512x512.png"
 
 mkdir -p "${DIST_ROOT}"
 
-build_args=(--release)
+build_args=(--profile dist)
 if [[ "${WITH_SPICE:-0}" != "1" ]]; then
   build_args+=(--no-default-features)
 fi
