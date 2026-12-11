@@ -105,6 +105,7 @@ fetch_texture 8k_mercury.jpg          mercury.png      # 8192x4096
 fetch_texture 8k_venus_surface.jpg    venus.png        # 8192x4096
 fetch_texture 4k_venus_atmosphere.jpg venus_clouds.png # 4096x2048 (no 8k product)
 fetch_texture 8k_earth_daymap.jpg     earth.png        # 8192x4096
+fetch_texture 8k_earth_clouds.jpg     earth_clouds.png # 8192x4096
 fetch_texture 8k_moon.jpg             moon.png         # 8192x4096
 fetch_texture 8k_mars.jpg             mars.png         # 8192x4096
 fetch_texture 8k_jupiter.jpg          jupiter.png      # 4096x2048

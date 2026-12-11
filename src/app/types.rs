@@ -91,9 +91,9 @@ pub(super) struct BodySpec {
     pub(super) visual_radius: f32,
     pub(super) color: [f32; 4],
     pub(super) texture_file: &'static str,
-    // Optional translucent cloud map rendered as a thin shell just above the
-    // surface (e.g. Venus). `None` for bodies with no separate cloud layer.
-    pub(super) cloud_texture: Option<&'static str>,
+    // Optional translucent cloud shell just above the surface (Venus, Earth).
+    // `None` for bodies with no separate cloud layer.
+    pub(super) clouds: Option<CloudSpec>,
     // glTF scene (relative to the assets root) rendered in place of the
     // textured sphere — used for spacecraft. When set, the sphere-only fields
     // (`texture_file`, `mesh_subdivisions`, PBR, atmosphere, clouds, rings)
@@ -123,6 +123,27 @@ pub(super) struct BodySpec {
     pub(super) pole_ra_dec_deg: [f64; 2],
     // How the surface texture is laid out, so its longitudes land on the body's.
     pub(super) map: MapLayout,
+}
+
+/// A translucent cloud shell drawn just above a body's surface.
+#[derive(Clone, Copy)]
+pub(super) struct CloudSpec {
+    pub(super) texture_file: &'static str,
+    /// Shell radius as a multiple of the body's radius; keep it below the
+    /// atmosphere-glow halo (`atmosphere_scale`).
+    pub(super) shell_scale: f32,
+    pub(super) kind: CloudKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CloudKind {
+    /// A deck that covers the whole planet and drifts at its own rate about the
+    /// pole (Venus's super-rotation). Drawn at one uniform opacity.
+    Overcast { radians_per_second: f32 },
+    /// A weather map in the surface's own longitudes (Earth): it turns with the
+    /// ground, and its brightness is its opacity, so clear sky (black) shows
+    /// the surface. `clouds.rs` swaps in NASA's daily imagery when it has it.
+    Weather,
 }
 
 /// How a body's surface turns. Each variant gives the angle `W` from the node of
@@ -193,16 +214,6 @@ impl BodySpec {
 const fn sidereal_spin_radians_per_second(sidereal_period_days: f64) -> f32 {
     (std::f64::consts::TAU / (sidereal_period_days * SECONDS_PER_DAY)) as f32
 }
-
-// Cloud shell radius as a multiple of the body's visual radius — thin enough to
-// hug the surface, below any atmosphere-glow halo (`atmosphere_scale`).
-pub(super) const CLOUD_LAYER_SCALE: f32 = 1.02;
-
-// Cloud super-rotation rate. Venus's upper atmosphere circles the planet in ~4
-// days (retrograde), vastly faster than its 243-day surface spin, so the cloud
-// shell drifts visibly relative to the surface map beneath it.
-pub(super) const CLOUD_SUPERROTATION_RADIANS_PER_SECOND: f32 =
-    sidereal_spin_radians_per_second(-4.2);
 
 #[derive(Resource)]
 pub(super) struct AppStatus {
@@ -499,7 +510,7 @@ pub(super) struct AtmosphereOf {
 }
 
 /// Marks the translucent cloud shell rendered just above a body's surface
-/// (currently only Venus). Linked to its parent body by `CloudOf`.
+/// (Venus, Earth). Linked to its parent body by `CloudOf`.
 #[derive(Component)]
 pub(super) struct CloudLayer;
 
@@ -541,7 +552,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 3.8,
         color: [1.0, 0.9, 0.55, 1.0],
         texture_file: "sun.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 84.176,
@@ -571,7 +582,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.06,
         color: [0.65, 0.62, 0.59, 1.0],
         texture_file: "mercury.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 329.5988,
@@ -601,7 +612,15 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.15,
         color: [0.92, 0.76, 0.4, 1.0],
         texture_file: "venus.png",
-        cloud_texture: Some("venus_clouds.png"),
+        clouds: Some(CloudSpec {
+            texture_file: "venus_clouds.png",
+            shell_scale: 1.02,
+            // Venus's upper atmosphere circles the planet in ~4 days
+            // (retrograde), vastly faster than its 243-day surface spin.
+            kind: CloudKind::Overcast {
+                radians_per_second: sidereal_spin_radians_per_second(-4.2),
+            },
+        }),
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 160.20,
@@ -633,7 +652,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.16,
         color: [0.3, 0.5, 1.0, 1.0],
         texture_file: "earth.png",
-        cloud_texture: None,
+        clouds: Some(CloudSpec {
+            texture_file: "earth_clouds.png",
+            // ~13 km, the top of the highest clouds. Both spheres share one
+            // segment count, so the shell is a scaled copy of the globe's facets
+            // and never cuts through them however thin the gap.
+            shell_scale: 1.002,
+            kind: CloudKind::Weather,
+        }),
         model_file: None,
         spin: SpinModel::EarthRotationAngle,
         mesh_subdivisions: 64,
@@ -661,7 +687,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.044,
         color: [0.84, 0.84, 0.8, 1.0],
         texture_file: "moon.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("EARTH"),
         mesh_subdivisions: 48,
@@ -688,7 +714,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.085,
         color: [0.8, 0.35, 0.2, 1.0],
         texture_file: "mars.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 176.630,
@@ -720,7 +746,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.04,
         color: [0.74, 0.74, 0.72, 1.0],
         texture_file: "ceres.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 170.650,
@@ -750,7 +776,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.03,
         color: [0.7, 0.66, 0.62, 1.0],
         texture_file: "vesta.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 285.39,
@@ -782,7 +808,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.55,
         color: [0.82, 0.66, 0.42, 1.0],
         texture_file: "jupiter.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 284.95,
@@ -813,7 +839,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.046,
         color: [0.88, 0.65, 0.28, 1.0],
         texture_file: "io.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 48,
@@ -841,7 +867,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.039,
         color: [0.94, 0.91, 0.84, 1.0],
         texture_file: "europa.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 44,
@@ -869,7 +895,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.066,
         color: [0.68, 0.65, 0.60, 1.0],
         texture_file: "ganymede.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 52,
@@ -897,7 +923,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.060,
         color: [0.46, 0.44, 0.42, 1.0],
         texture_file: "callisto.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 48,
@@ -924,7 +950,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 1.5,
         color: [0.83, 0.77, 0.56, 1.0],
         texture_file: "saturn.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 38.90,
@@ -957,7 +983,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.64,
         color: [0.57, 0.82, 0.92, 1.0],
         texture_file: "uranus.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 203.81,
@@ -987,7 +1013,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.62,
         color: [0.35, 0.45, 0.95, 1.0],
         texture_file: "neptune.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 249.978,
@@ -1019,7 +1045,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.018,
         color: [0.82, 0.76, 0.68, 1.0],
         texture_file: "pluto.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("CHARON"),
         mesh_subdivisions: 48,
@@ -1047,7 +1073,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.009,
         color: [0.74, 0.74, 0.72, 1.0],
         texture_file: "charon.png",
-        cloud_texture: None,
+        clouds: None,
         model_file: None,
         spin: SpinModel::LockedTo("PLUTO BARYCENTER"),
         mesh_subdivisions: 36,
@@ -1078,7 +1104,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
         color: [0.85, 0.82, 0.7, 1.0],
         // Unused: rendered from `model_file`, not a textured sphere.
         texture_file: "",
-        cloud_texture: None,
+        clouds: None,
         model_file: Some("models/spacecraft/voyager_probe.glb"),
         // Attitude is held dish-to-Earth by `update_body_positions`, not spun.
         spin: SpinModel::Iau {

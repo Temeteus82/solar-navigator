@@ -128,7 +128,8 @@ src/
     camera.rs        — Update systems: orbit + free-fly cameras, mode toggle (F), jump/fly-to, tracking
     render.rs        — Update systems: lighting presets, visibility, window title
     asteroids.rs     — Procedural asteroid belt: Keplerian swarm spawn + per-frame update
-    materials.rs     — PlanetAtmosphereMaterial + PlanetRingMaterial (custom Bevy Materials, WESL)
+    clouds.rs        — Earth's daily cloud mask from NASA GIBS (SPICE only): fetch, disk cache
+    materials.rs     — PlanetAtmosphereMaterial, PlanetRingMaterial, CloudMaskMaterial (WESL)
     ui.rs            — egui side panel (EguiPrimaryContextPass schedule)
     theme.rs         — egui panel styling
     raytracing.rs    — experimental Solari lighting (`--features raytracing`; see docs/raytracing-notes.md)
@@ -161,6 +162,20 @@ scene_z = -au_y  * scale   ← negate to preserve right-handedness
 ```
 
 The same sign convention applies to the Horizons sync offset stored in `HorizonsSyncState::per_body_au_offset`.
+
+### Earth's daily clouds
+
+Earth's cloud shell (`CloudKind::Weather` in `BODIES`) shows the static `earth_clouds.png`
+until `clouds.rs` delivers a real one: in SPICE mode a background task loads the mask for
+the UTC day before launch from `<OS cache dir>/solar-navigator/earth-clouds/YYYY-MM-DD.png`,
+or else fetches it from NASA GIBS. Two WMS requests, one after the other: the VIIRS NOAA-20
+band I5 brightness temperature, day and night passes, whole globe at 4096x2048. The
+palette-coloured PNG is turned back into kelvin (`clouds.rs:PALETTE`) and a ramp from
+280 K (clear) to 235 K (overcast) gives the cover. The servers are shared, so keep it
+cheap: one date per launch, never a simulated date (the clock and the date picker
+must never trigger a fetch), at most one fetch per day per machine, no retries, seven days
+kept. `CloudMaskMaterial` (`materials.rs`, `assets/shaders/cloud_mask.wesl`) draws the
+map's brightness as opacity, and the shell takes Earth's rotation each frame.
 
 ### Camera modes
 

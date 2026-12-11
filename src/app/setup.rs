@@ -1,11 +1,13 @@
-use super::materials::{PlanetAtmosphereMaterial, PlanetRingMaterial};
+use super::materials::{
+    CloudMask, CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial,
+};
 use super::simulation::position_is_reconstructed;
 use super::types::{
-    AppPaths, AppStatus, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, CLOUD_LAYER_SCALE,
-    CloudLayer, CloudOf, EnvironmentMapFiltered, EphemerisResource, HorizonsHttpClient,
-    HorizonsSyncResult, HorizonsSyncState, HorizonsSyncTaskInput, HorizonsTargetSample, KM_PER_AU,
-    LightingRig, MainCamera, PlanetRing, PlanetTextureEntry, PlanetTextureRegistry, RingOf,
-    StarsBackdrop, TextureStatus, WorldPosition, model_scale, pole_rotation, ring_rotation,
+    AppPaths, AppStatus, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, CloudKind, CloudLayer,
+    CloudOf, EnvironmentMapFiltered, EphemerisResource, HorizonsHttpClient, HorizonsSyncResult,
+    HorizonsSyncState, HorizonsSyncTaskInput, HorizonsTargetSample, KM_PER_AU, LightingRig,
+    MainCamera, PlanetRing, PlanetTextureEntry, PlanetTextureRegistry, RingOf, StarsBackdrop,
+    TextureStatus, WorldPosition, model_scale, pole_rotation, ring_rotation,
 };
 use super::util::{
     color_from_rgba, eclipj2000_to_scene, equirectangular_to_cubemap_image, linear_from_rgb,
@@ -56,6 +58,7 @@ pub(super) fn setup_scene(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atmosphere_materials: ResMut<Assets<PlanetAtmosphereMaterial>>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
+    mut cloud_materials: ResMut<Assets<CloudMaskMaterial>>,
     mut images: ResMut<Assets<Image>>,
     asset_server: Res<AssetServer>,
 ) {
@@ -257,55 +260,77 @@ pub(super) fn setup_scene(
             ));
         }
 
-        if let Some(cloud_file) = spec.cloud_texture {
-            match resolve_texture_load_path(&texture_dir, cloud_file) {
-                Some(relative_path) => {
-                    let cloud_handle = asset_server.load(relative_path.clone());
+        if let Some(clouds) = spec.clouds {
+            let cloud_texture =
+                resolve_texture_load_path(&texture_dir, clouds.texture_file).map(|relative_path| {
+                    let handle = asset_server.load(relative_path.clone());
                     texture_registry.entries.push(PlanetTextureEntry {
                         body_name: spec.display_name,
                         path: relative_path,
-                        handle: cloud_handle.clone(),
+                        handle: handle.clone(),
                     });
+                    handle
+                });
+            if cloud_texture.is_none() {
+                warn!(
+                    "Cloud texture missing for {}: no {} in {}",
+                    spec.display_name,
+                    clouds.texture_file,
+                    texture_dir.display()
+                );
+            }
 
-                    let cloud_mesh = sphere_mesh(
-                        &mut meshes,
-                        spec.visual_radius * CLOUD_LAYER_SCALE,
-                        spec.mesh_subdivisions,
-                    );
-                    // Translucent, sun-lit cloud shell. The JPEG cloud map carries
-                    // no alpha channel, so a uniform base-colour alpha makes the whole
-                    // shell semi-transparent and lets the surface map show through.
-                    // Default back-face culling renders only the near hemisphere of
-                    // the shell — correct for a translucent layer over an opaque body.
-                    let cloud_material = materials.add(StandardMaterial {
+            let cloud_mesh = sphere_mesh(
+                &mut meshes,
+                spec.visual_radius * clouds.shell_scale,
+                spec.mesh_subdivisions,
+            );
+            // Default back-face culling renders only the near hemisphere of the
+            // shell — correct for a translucent layer over an opaque body.
+            let lit_white = StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: cloud_texture.clone(),
+                metallic: 0.0,
+                perceptual_roughness: 0.9,
+                reflectance: 0.05,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            };
+            let layer = (
+                Mesh3d(cloud_mesh),
+                // Same pole pre-rotation as the body; `sync_cloud_layers` then
+                // turns it every frame.
+                Transform::from_rotation(pole_rotation(spec)),
+                WorldPosition::default(),
+                CloudLayer,
+                CloudOf { index },
+                NotShadowCaster,
+            );
+            match clouds.kind {
+                // The JPEG cloud map carries no alpha channel, so a uniform
+                // alpha makes the whole deck semi-transparent.
+                CloudKind::Overcast { .. } if cloud_texture.is_some() => {
+                    let material = materials.add(StandardMaterial {
                         base_color: Color::srgba(1.0, 1.0, 1.0, 0.9),
-                        base_color_texture: Some(cloud_handle),
-                        metallic: 0.0,
-                        perceptual_roughness: 0.9,
-                        reflectance: 0.05,
-                        alpha_mode: AlphaMode::Blend,
-                        ..default()
+                        ..lit_white
                     });
-
-                    commands.spawn((
-                        Mesh3d(cloud_mesh),
-                        MeshMaterial3d(cloud_material),
-                        // Same pole pre-rotation as the body; `sync_cloud_layers`
-                        // then spins it about local +Z at the super-rotation rate.
-                        Transform::from_rotation(pole_rotation(spec)),
-                        WorldPosition::default(),
-                        CloudLayer,
-                        CloudOf { index },
-                        NotShadowCaster,
-                    ));
+                    commands.spawn((layer, MeshMaterial3d(material)));
                 }
-                None => {
-                    warn!(
-                        "Cloud texture missing for {}: no {} in {}",
-                        spec.display_name,
-                        cloud_file,
-                        texture_dir.display()
-                    );
+                CloudKind::Overcast { .. } => {}
+                CloudKind::Weather => {
+                    // Spawned even without a map, since the daily imagery may
+                    // still arrive (`clouds.rs`); hidden until one exists, as an
+                    // untextured mask would be one white sphere.
+                    let visibility = if cloud_texture.is_some() {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                    let material = cloud_materials.add(CloudMaskMaterial {
+                        base: lit_white,
+                        extension: CloudMask { opacity: 0.95 },
+                    });
+                    commands.spawn((layer, visibility, MeshMaterial3d(material)));
                 }
             }
         }

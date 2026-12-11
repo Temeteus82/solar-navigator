@@ -2,8 +2,8 @@ use super::asteroids::AsteroidEntity;
 use super::materials::PlanetRingMaterial;
 use super::types::{
     AU_TO_SCENE_UNITS, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, BodyRuntime, BodySpec,
-    BodyTrails, CLOUD_SUPERROTATION_RADIANS_PER_SECOND, CameraMode, CloudLayer, CloudOf,
-    DEFAULT_ORBIT_DISTANCE, EphemerisResource, HorizonsSyncState, MAX_SIMULATION_RATE_MULTIPLIER,
+    BodyTrails, CameraMode, CloudKind, CloudLayer, CloudOf, DEFAULT_ORBIT_DISTANCE,
+    EphemerisResource, HorizonsSyncState, MAX_SIMULATION_RATE_MULTIPLIER,
     MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, PlanetRing, RenderSettings, RingOf,
     SECONDS_PER_DAY, SimulationState, SpinModel, WorldPosition, drawn_size_factor, pole_rotation,
 };
@@ -273,7 +273,7 @@ fn prime_meridian_angle_radians(
 }
 
 /// Rotation angle about a local +Z at `simulation_seconds` from launch, reduced
-/// to one turn, for what has no surface longitudes to place: Venus's cloud shell
+/// to one turn, for what has no surface longitudes to place: Venus's cloud deck
 /// and the asteroid swarm. A positive rate is right-handed about +Z. The product
 /// is taken in f64: f32 would lose whole turns over a long run at high speed.
 pub(super) fn spin_angle_radians(spin_radians_per_second: f32, simulation_seconds: f64) -> f32 {
@@ -291,26 +291,36 @@ pub(super) fn sync_atmosphere_positions(
     }
 }
 
-/// Keeps each cloud shell centred on its parent body and spins it about the
-/// body's pole at the super-rotation rate, so the clouds drift over the surface
-/// map. Mirrors `sync_atmosphere_positions` but adds the independent rotation.
+/// Keeps each cloud shell centred on its parent body and turns it: an
+/// `Overcast` deck spins about the pole at its own rate, drifting over the
+/// surface map; a `Weather` map takes the body's rotation, so its clouds stay
+/// over the ground they were seen over.
 pub(super) fn sync_cloud_layers(
     simulation_state: Res<SimulationState>,
     body_runtime: Res<BodyRuntime>,
+    bodies: Query<(&BodyEntity, &Transform), Without<CloudLayer>>,
     mut cloud_query: Query<(&CloudOf, &mut Transform, &mut WorldPosition), With<CloudLayer>>,
 ) {
     let elapsed_seconds = simulation_state.elapsed_simulation_days * SECONDS_PER_DAY;
-    let spin = Quat::from_rotation_z(spin_angle_radians(
-        CLOUD_SUPERROTATION_RADIANS_PER_SECOND,
-        elapsed_seconds,
-    ));
 
     for (cloud, mut transform, mut world_position) in &mut cloud_query {
         if let Some(&position) = body_runtime.positions.get(cloud.index) {
             world_position.0 = position;
         }
-        if let Some(spec) = BODIES.get(cloud.index) {
-            transform.rotation = pole_rotation(spec) * spin;
+        let spec = &BODIES[cloud.index];
+        let Some(clouds) = spec.clouds else {
+            continue;
+        };
+        match clouds.kind {
+            CloudKind::Overcast { radians_per_second } => {
+                let spin = spin_angle_radians(radians_per_second, elapsed_seconds);
+                transform.rotation = pole_rotation(spec) * Quat::from_rotation_z(spin);
+            }
+            CloudKind::Weather => {
+                if let Some((_, body)) = bodies.iter().find(|(body, _)| body.index == cloud.index) {
+                    transform.rotation = body.rotation;
+                }
+            }
         }
     }
 }

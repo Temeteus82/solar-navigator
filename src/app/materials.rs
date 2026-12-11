@@ -1,5 +1,7 @@
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{
+    ExtendedMaterial, Material, MaterialExtension, MaterialPipeline, MaterialPipelineKey,
+};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{
@@ -120,5 +122,33 @@ impl Material for PlanetRingMaterial {
         }
 
         Ok(())
+    }
+}
+
+/// A weather cloud shell (`CloudKind::Weather`): the base material's lit PBR
+/// shading, but white, with the map's brightness as its opacity, so a cloud
+/// map's black clear sky shows the surface below. Reads the red channel, which
+/// covers both the greyscale Solar System Scope map and the single-channel
+/// daily mask `clouds.rs` builds.
+pub(super) type CloudMaskMaterial = ExtendedMaterial<StandardMaterial, CloudMask>;
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub(super) struct CloudMask {
+    /// Opacity of a fully white texel; scales the whole layer.
+    #[uniform(100)]
+    pub(super) opacity: f32,
+}
+
+impl MaterialExtension for CloudMask {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/cloud_mask.wesl".into()
+    }
+
+    fn alpha_mode() -> Option<AlphaMode> {
+        Some(AlphaMode::Blend)
+    }
+
+    fn enable_shadows() -> bool {
+        false
     }
 }
