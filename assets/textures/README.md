@@ -10,7 +10,8 @@ The app looks for the following files in this folder:
 - `sun.png`
 - `mercury.png`
 - `venus.png` (plus `venus_clouds.png`)
-- `earth.png`
+- `earth.png` (plus `earth_clouds.png`, the cloud map shown until — or instead of — NASA's
+  daily imagery; see `src/app/clouds.rs`)
 - `moon.png`
 - `mars.png`
 - `jupiter.png`

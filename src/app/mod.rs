@@ -1,5 +1,7 @@
 mod asteroids;
 mod camera;
+#[cfg(feature = "spice")]
+mod clouds;
 mod materials;
 #[cfg(feature = "raytracing")]
 mod raytracing;
@@ -22,7 +24,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::transform::TransformSystems;
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass};
 use chrono::Datelike;
-use materials::{PlanetAtmosphereMaterial, PlanetRingMaterial};
+use materials::{CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial};
 use std::f32::consts::PI;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -132,6 +134,7 @@ pub(crate) fn run() {
         )
         .add_plugins(MaterialPlugin::<PlanetAtmosphereMaterial>::default())
         .add_plugins(MaterialPlugin::<PlanetRingMaterial>::default())
+        .add_plugins(MaterialPlugin::<CloudMaskMaterial>::default())
         .add_plugins(AutoExposurePlugin)
         // Bindless egui page-faulted the GPU on DX12 (RGD capture, 2026-10-16:
         // the sampler-array lookup in egui.wgsl's fs_main). The panel draws only a
@@ -247,6 +250,12 @@ pub(crate) fn run() {
 
     #[cfg(feature = "raytracing")]
     app.add_plugins(raytracing::RaytracingPlugin);
+
+    // NASA's daily cloud imagery for Earth (the portable build has no HTTP
+    // client and keeps the static map).
+    #[cfg(feature = "spice")]
+    app.add_systems(Startup, clouds::start_daily_clouds)
+        .add_systems(Update, clouds::apply_daily_clouds);
 
     if let Ok(client) = horizons_client {
         app.insert_resource(HorizonsHttpClient { client });

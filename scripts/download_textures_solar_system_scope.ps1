@@ -41,6 +41,7 @@ $textures = @(
     @{ Remote = '8k_venus_surface.jpg';      Local = 'venus.png' }           # 8192x4096
     @{ Remote = '4k_venus_atmosphere.jpg';   Local = 'venus_clouds.png' }    # 4096x2048 (no 8k product)
     @{ Remote = '8k_earth_daymap.jpg';       Local = 'earth.png' }           # 8192x4096
+    @{ Remote = '8k_earth_clouds.jpg';       Local = 'earth_clouds.png' }    # 8192x4096
     @{ Remote = '8k_moon.jpg';               Local = 'moon.png' }            # 8192x4096
     @{ Remote = '8k_mars.jpg';               Local = 'mars.png' }            # 8192x4096
     @{ Remote = '8k_jupiter.jpg';            Local = 'jupiter.png' }         # 4096x2048
