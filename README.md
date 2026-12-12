@@ -171,11 +171,11 @@ At runtime, assets are resolved in this order:
 
 # Linux
 ./scripts/package_linux.sh                 # → dist/linux/ (.tar.gz, .deb, .AppImage)
-WITH_SPICE=1 ./scripts/package_linux.sh    # SPICE-enabled build
+WITH_SPICE=0 ./scripts/package_linux.sh    # portable build (no CSPICE needed)
 
 # Windows (PowerShell)
 .\scripts\package_windows.ps1              # → dist/windows/ (.zip)
-.\scripts\package_windows.ps1 -WithSpice
+.\scripts\package_windows.ps1 -Portable    # portable build (no CSPICE needed)
 
 # Windows installer (requires NSIS — `winget install NSIS.NSIS`)
 # Builds both SPICE and fallback binaries; the installer asks the
