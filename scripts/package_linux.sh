@@ -23,8 +23,12 @@ ICON_SRC="${PROJECT_ROOT}/assets/icon/AppIcon.iconset/icon_512x512.png"
 mkdir -p "${DIST_ROOT}"
 
 build_args=(--profile dist)
-if [[ "${WITH_SPICE:-0}" != "1" ]]; then
+if [[ "${WITH_SPICE:-1}" == "0" ]]; then
   build_args+=(--no-default-features)
+elif [[ ! -d "${CSPICE_DIR:-vendor/cspice/cspice}" ]]; then
+  echo "CSPICE not found. Run ./scripts/setup_cspice_linux_x86_64.sh first,"
+  echo "or set WITH_SPICE=0 for a portable build (no live clouds or Horizons sync)."
+  exit 1
 fi
 
 echo "[1/4] Building release binary (cargo build ${build_args[*]})"

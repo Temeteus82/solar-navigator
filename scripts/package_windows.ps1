@@ -1,5 +1,5 @@
 param(
-    [switch]$WithSpice
+    [switch]$Portable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,8 +20,13 @@ $zipPath = Join-Path $distRoot ("{0}-{1}-win64.zip" -f $appSlug, $version)
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
 $buildArgs = @('build', '--profile', 'dist')
-if (-not $WithSpice) {
+if ($Portable) {
     $buildArgs += '--no-default-features'
+} else {
+    $cspiceDir = if ($env:CSPICE_DIR) { $env:CSPICE_DIR } else { 'vendor/cspice/cspice' }
+    if (-not (Test-Path (Join-Path $cspiceDir 'lib/cspice.lib'))) {
+        throw 'CSPICE not found. Run .\scripts\setup_cspice_windows_x86_64.ps1 first, or pass -Portable for a build without it (no live clouds or Horizons sync).'
+    }
 }
 
 Write-Host "[1/2] Building release binary (cargo $($buildArgs -join ' '))"
