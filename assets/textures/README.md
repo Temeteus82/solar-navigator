@@ -92,7 +92,7 @@ maps here have east to the right, except where noted.
 | Io, Charon | 0° | GeoTIFF `CenterLong`; also Pele on Io |
 | Ceres, Pluto, Europa, Ganymede, Callisto | 180° | GeoTIFF `CenterLong`; also Occator, Sputnik Planitia, Pwyll, Tros, Valhalla |
 | Venus | 0°, rotated half a turn (south up, east to the left) | Maxwell Montes, Devana Chasma, Aphrodite Terra |
-| Vesta | **Unverified**, assumed 0° | Dawn's Vesta products use more than one longitude system |
+| Vesta | 330° | DLR's ISIS label says 180°, in Dawn's "Claudia" longitudes; the IAU system ("Claudia Double-Prime") reads 150° more. Also Marcia, Numisia, Oppia |
 | Sun, Jupiter, Saturn, Uranus, Neptune | Not applicable | No fixed surface features to place |
 
 For a new map, read `CenterLong` from the GeoTIFF's GeoKeys if it has them, and check a
