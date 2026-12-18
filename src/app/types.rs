@@ -795,7 +795,9 @@ pub(super) const BODIES: [BodySpec; 19] = [
         rings: None,
         pole_ra_dec_deg: [309.031, 42.235],
         map: MapLayout {
-            centre_longitude_deg: 0.0,
+            // DLR centres the map on 180° of Dawn's "Claudia" longitudes; the IAU
+            // system `spin` uses ("Claudia Double-Prime") reads 150° more.
+            centre_longitude_deg: 330.0,
             south_up: false,
         },
     },

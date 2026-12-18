@@ -592,6 +592,8 @@ mod tests {
             ("Moon", "Mare Crisium", pixel(465.0, 140.0), 17.0, 59.0),
             ("Mars", "Olympus Mons", pixel(90.0, 138.0), 18.65, -133.8),
             ("Ceres", "Occator", pixel(467.0, 135.0), 19.8, 239.3),
+            ("Vesta", "Marcia", pixel(368.0, 160.0), 9.0, 339.6),
+            ("Vesta", "Oppia", pixel(600.0, 195.0), -7.9, 99.1),
             ("Io", "Pele", pixel(550.0, 210.0), -18.7, 104.5),
             ("Europa", "Pwyll", pixel(172.0, 222.0), -25.2, 88.9),
             ("Ganymede", "Tros", pixel(645.0, 150.0), 11.0, 332.4),
