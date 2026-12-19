@@ -110,9 +110,9 @@ light-tile presampling 0.03 ms.
   Earth shows scattered black dropouts, while with it the image is close to raster.
 - **The TLAS is rebuilt in raster mode too** (0.55 ms with Solari off): Solari's scene
   plugin keeps building the acceleration structure whenever `RaytracingMesh3d`s exist,
-  whether or not a camera has `SolariLighting`.
+  whether or not a camera has `SolariLighting`. Reduced in #125, see *Vulkan on Windows*.
 - **SSAO keeps running under Solari** (0.84 ms here). Solari's GI makes it redundant, so
-  skipping it while Solari is on would save that.
+  skipping it while Solari is on would save that. Done in #125, see *Vulkan on Windows*.
 - At a larger window (render area about 1580×1025, ReSTIR on) the lighting pass was
   5.5 ms in an earlier run, consistent with the per-pixel cost seen on Metal.
 
@@ -148,6 +148,32 @@ temperature stayed at 38–39 °C.
   picked, and the clock varied between runs (the ReSTIR-off run averaged lower, with
   dips to 65 MHz), so busy % doesn't rank the modes consistently. Use the per-pass
   timings for comparisons, at a fixed clock if possible.
+
+## Vulkan on Windows: idle costs removed (2026-12-19)
+
+- AMD Radeon RX 6900 XT, AMD proprietary driver 26.12.1, Windows 11, 60 fps cap on,
+  `SOLAR_NAVIGATOR_FOCUS=Earth`, ReSTIR on. The window size was not recorded, so compare
+  the two columns with each other and not with the Linux tables.
+- "Before" is `main` ahead of #125. "After" is #125 plus the full-window view below, with
+  the dependency update of #124. `RenderDiagnosticsPlugin` averages; the after figure with
+  Solari off comes from a single report.
+
+| Pass                           | Before  | After   |
+| ------------------------------ | ------- | ------- |
+| SSAO, Solari on                | 1.28 ms | not run |
+| TLAS build, Solari off         | 0.46 ms | 0.05 ms |
+| Solari lighting pass           | 5.2 ms  | 6.5 ms  |
+
+- **SSAO** is taken off the camera while Solari is on.
+- **TLAS**: turning Solari off removes `RaytracingMesh3d` from the meshes. Solari still
+  rebuilds the structure, because its slot count never shrinks and its build system is
+  private, but a rebuild over empty slots costs almost nothing.
+- **The lighting pass costs more because it now covers the whole window.** Solari's shaders
+  ignore a viewport's offset. With the camera confined to the area beside the side panel,
+  a panel-wide strip on the right stayed dark and the rest was reconstructed at the wrong
+  positions. `raytracing.rs:fit_view_under_panel` now renders the full window, under the
+  panel, while Solari is on. Earlier Solari figures taken with the offset viewport are
+  therefore for an incompletely lit picture.
 
 ## Not yet measured
 

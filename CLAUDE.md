@@ -311,6 +311,8 @@ Orbit mode. `update_camera_transform` branches on the mode to build the final tr
 
 The main camera renders only the window area right of the side panel
 (`render.rs:fit_viewport_beside_panel`), so its subject is centred in the visible view.
+Solari ignores a viewport's offset, so while it is on (`--features raytracing`) the camera takes
+the whole window with a shifted projection instead (`raytracing.rs:fit_view_under_panel`).
 
 ### Lighting and AU scale
 
