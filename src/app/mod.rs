@@ -226,7 +226,6 @@ pub(crate) fn run() {
                     .after(camera::update_camera_transform)
                     .after(simulation::update_body_positions),
                 render::update_window_title,
-                render::fit_viewport_beside_panel,
             ),
         )
         .add_systems(
@@ -248,6 +247,9 @@ pub(crate) fn run() {
         app.add_systems(Last, render::cap_frame_rate);
     }
 
+    // The raytracing experiment schedules its own version of this.
+    #[cfg(not(feature = "raytracing"))]
+    app.add_systems(Update, render::fit_viewport_beside_panel);
     #[cfg(feature = "raytracing")]
     app.add_plugins(raytracing::RaytracingPlugin);
 

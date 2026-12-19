@@ -24,6 +24,8 @@
 //!   the meshes leave the acceleration structure while it is off. Solari keeps
 //!   rebuilding that structure either way, sized for the most instances it ever
 //!   held, but over empty slots.
+//! - The camera covers the whole window while it is on, under the side panel
+//!   (`fit_view_under_panel`): Solari's shaders ignore a viewport's offset.
 //! - The camera's settings differ from Solari's defaults (`solari_settings`):
 //!   ReSTIR is on because macOS has no denoiser, and the world cache cells are
 //!   shrunk to suit this scene's scale.
@@ -40,9 +42,9 @@
 //!   once, and `sync_emissive_scale` multiplies every emissive by 1/exposure
 //!   while Solari is on and divides it back out when `R` turns it off.
 
-use super::render::apply_lighting_preset;
-use super::types::{BODIES, LightingRig, MainCamera, SimulationState};
-use bevy::camera::{CameraMainTextureUsages, Exposure};
+use super::render::{apply_lighting_preset, fit_viewport_beside_panel};
+use super::types::{BODIES, LightingRig, MainCamera, SIDE_PANEL_WIDTH_PX, SimulationState};
+use bevy::camera::{CameraMainTextureUsages, Exposure, SubCameraView};
 use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::light::NotShadowCaster;
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
@@ -52,6 +54,7 @@ use bevy::render::render_resource::TextureUsages;
 use bevy::render::renderer::RenderDevice;
 use bevy::solari::SolariPlugins;
 use bevy::solari::prelude::{RaytracingMesh3d, SolariLighting};
+use bevy::window::PrimaryWindow;
 
 pub(super) struct RaytracingPlugin;
 
@@ -86,6 +89,8 @@ impl Plugin for RaytracingPlugin {
                     focus_body_from_env,
                     sync_emissive_scale.after(toggle_raytracing),
                     disable_shadow_maps_while_raytracing.after(apply_lighting_preset),
+                    fit_viewport_beside_panel.run_if(not(any_with_component::<SolariLighting>)),
+                    fit_view_under_panel,
                 ),
             );
     }
@@ -214,6 +219,43 @@ fn attach_raytracing_meshes(
         commands
             .entity(entity)
             .insert(RaytracingMesh3d(mesh_handle.0.clone()));
+    }
+}
+
+/// Gives the camera the whole window while Solari is on, instead of the area
+/// beside the side panel. Solari's shaders shade pixels from the window's
+/// corner whatever the viewport's offset, which left a panel-wide strip on the
+/// right unlit and reconstructed the rest at the wrong positions.
+///
+/// The subject stays centred in the visible area: the view is the left part of
+/// one a panel's width wider, whose centre is the visible area's. Culling still
+/// uses the centred frustum, which falls short only underneath the panel.
+fn fit_view_under_panel(
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&mut Camera, Has<SolariLighting>), With<MainCamera>>,
+) {
+    let (mut camera, solari_on) = camera.into_inner();
+    if !solari_on {
+        // `fit_viewport_beside_panel` restores the viewport.
+        if camera.sub_camera_view.is_some() {
+            camera.sub_camera_view = None;
+        }
+        return;
+    }
+    let size = window.physical_size();
+    if size.x == 0 || size.y == 0 {
+        return;
+    }
+    let panel = (SIDE_PANEL_WIDTH_PX * window.scale_factor()).round() as u32;
+    let view = Some(SubCameraView {
+        full_size: size + UVec2::new(panel, 0),
+        offset: Vec2::ZERO,
+        size,
+    });
+    // Compare before writing: a write marks the camera changed.
+    if camera.viewport.is_some() || camera.sub_camera_view != view {
+        camera.viewport = None;
+        camera.sub_camera_view = view;
     }
 }
 
