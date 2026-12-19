@@ -117,7 +117,8 @@ pub(super) fn scale_view_dependent_effects(
     mut lights: Query<(&mut DirectionalLight, &mut CascadeShadowConfig)>,
     mut cameras: Query<
         (
-            &mut ScreenSpaceAmbientOcclusion,
+            // Absent while the raytracing experiment lights the scene.
+            Option<&mut ScreenSpaceAmbientOcclusion>,
             &mut ContactShadows,
             &mut Projection,
         ),
@@ -151,7 +152,7 @@ pub(super) fn scale_view_dependent_effects(
         }
     }
 
-    for (mut ssao, mut contact_shadows, mut projection) in &mut cameras {
+    for (ssao, mut contact_shadows, mut projection) in &mut cameras {
         if let Projection::Perspective(perspective) = projection.as_ref() {
             let near = near_plane_for_focus(focus_distance);
             if perspective.near != near
@@ -161,7 +162,9 @@ pub(super) fn scale_view_dependent_effects(
             }
         }
         let thickness = ScreenSpaceAmbientOcclusion::default().constant_object_thickness * scale;
-        if ssao.constant_object_thickness != thickness {
+        if let Some(mut ssao) = ssao
+            && ssao.constant_object_thickness != thickness
+        {
             ssao.constant_object_thickness = thickness;
         }
         let defaults = ContactShadows::default();

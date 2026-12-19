@@ -20,6 +20,10 @@
 //!   `sky_fill` is the one light the bodies receive: the solar `PointLight` is
 //!   ignored, and the Sun sphere is left out of the acceleration structure
 //!   (below), so it lights nothing.
+//! - SSAO comes off the camera while it is on (Solari never samples it), and
+//!   the meshes leave the acceleration structure while it is off. Solari keeps
+//!   rebuilding that structure either way, sized for the most instances it ever
+//!   held, but over empty slots.
 //! - The camera's settings differ from Solari's defaults (`solari_settings`):
 //!   ReSTIR is on because macOS has no denoiser, and the world cache cells are
 //!   shrunk to suit this scene's scale.
@@ -41,6 +45,7 @@ use super::types::{BODIES, LightingRig, MainCamera, SimulationState};
 use bevy::camera::{CameraMainTextureUsages, Exposure};
 use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::light::NotShadowCaster;
+use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::render_resource::TextureUsages;
@@ -75,7 +80,7 @@ impl Plugin for RaytracingPlugin {
             .add_systems(
                 Update,
                 (
-                    attach_raytracing_meshes,
+                    attach_raytracing_meshes.run_if(any_with_component::<SolariLighting>),
                     toggle_raytracing,
                     toggle_restir,
                     focus_body_from_env,
@@ -132,10 +137,13 @@ fn solari_settings() -> SolariLighting {
 }
 
 fn enable_on_main_camera(mut commands: Commands, camera: Single<Entity, With<MainCamera>>) {
-    commands.entity(*camera).insert((
-        solari_settings(),
-        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
-    ));
+    commands
+        .entity(*camera)
+        .insert((
+            solari_settings(),
+            CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
+        ))
+        .remove::<ScreenSpaceAmbientOcclusion>();
 }
 
 /// Moves unlit colour into `emissive`, which both lighting paths display;
@@ -213,16 +221,27 @@ fn toggle_raytracing(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<(Entity, Has<SolariLighting>), With<MainCamera>>,
+    raytracing_meshes: Query<Entity, With<RaytracingMesh3d>>,
 ) {
     if !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
     let (entity, enabled) = *camera;
     if enabled {
-        commands.entity(entity).remove::<SolariLighting>();
+        commands
+            .entity(entity)
+            .remove::<SolariLighting>()
+            .insert(ScreenSpaceAmbientOcclusion::default());
+        // `attach_raytracing_meshes` puts these back when Solari returns.
+        for mesh in &raytracing_meshes {
+            commands.entity(mesh).remove::<RaytracingMesh3d>();
+        }
         info!("Raytracing: off (deferred raster lighting)");
     } else {
-        commands.entity(entity).insert(solari_settings());
+        commands
+            .entity(entity)
+            .insert(solari_settings())
+            .remove::<ScreenSpaceAmbientOcclusion>();
         info!("Raytracing: on");
     }
 }
