@@ -24,14 +24,22 @@ pub(super) const SIDE_PANEL_WIDTH_PX: f32 = 300.0;
 /// Orbit-camera distance at launch and after a Backspace reset: the whole
 /// inner system in view.
 pub(super) const DEFAULT_ORBIT_DISTANCE: f32 = 188.3;
+/// Farthest the orbit camera zooms out from its target.
+pub(super) const MAX_ORBIT_DISTANCE: f32 = 30_000.0;
 pub(super) const STARFIELD_COUNT: usize = 900;
-pub(super) const STARFIELD_RADIUS: f32 = 30_000.0;
+/// Radius of the sky sphere, which hides anything farther from the camera. It is
+/// centred on the camera, so its size doesn't show; it only has to exceed every
+/// distance in the scene. Voyager reaches ~340 000 units from the Sun at the
+/// date picker's far end.
+pub(super) const STARFIELD_RADIUS: f32 = 1_000_000.0;
 
 // Free-camera tuning. Movement speed auto-scales with the distance to the
 // nearest body so the same controls work whether you're creeping up to a
 // surface or crossing interplanetary gaps.
 pub(super) const FREE_CAMERA_SPEED_FACTOR: f32 = 0.6; // fraction of nearest-body distance per second
-pub(super) const FREE_CAMERA_MIN_SPEED: f32 = 0.08; // scene units/s, so close-up never stalls
+// Scene units/s, so close-up never stalls. About one radius per second at Vesta,
+// the smallest body drawn at true scale.
+pub(super) const FREE_CAMERA_MIN_SPEED: f32 = 0.000_5;
 pub(super) const FREE_CAMERA_MAX_SPEED: f32 = 6_000.0; // scene units/s ceiling on big hops
 pub(super) const FREE_CAMERA_BOOST_MULTIPLIER: f32 = 5.0; // hold Shift to boost
 pub(super) const FREE_CAMERA_LOOK_SENSITIVITY: f32 = 0.0026; // radians per pixel of mouse motion
@@ -445,10 +453,17 @@ pub(super) struct BodyRuntime {
 /// `Transform`s as offsets from this point. Without it, everything at
 /// Voyager's ~42 000 scene units snaps to a 0.004-unit f32 grid — ~11 cm on
 /// the probe model — crunching its thin geometry. `update_camera_transform`
-/// sets it to the camera's world position each frame, so the camera always
-/// sits at the render origin and precision is greatest around the viewer.
+/// sets it to the camera's world position each frame, so the camera sits at
+/// the render origin and precision is greatest around the viewer. Under
+/// `HoldRenderOrigin` it only stays near the camera.
 #[derive(Resource, Default)]
 pub(super) struct RenderOrigin(pub(super) DVec3);
+
+/// While true, `RenderOrigin` keeps still relative to the nearest body instead
+/// of following the camera (`camera::held_origin`). `raytracing.rs` sets it:
+/// Solari compares this frame's render-space positions with last frame's.
+#[derive(Resource, Default)]
+pub(super) struct HoldRenderOrigin(pub(super) bool);
 
 /// Absolute world-space position of an entity that follows the simulation.
 /// `render::apply_render_origin` derives its `Transform::translation` from
@@ -1280,5 +1295,36 @@ mod tests {
         let range =
             DatePickerRange::from_coverage(Some((unix_days(2150, 1, 22), unix_days(1849, 12, 26))));
         assert_eq!(range, DatePickerRange::from_coverage(None));
+    }
+
+    #[test]
+    fn sky_sphere_is_behind_every_body() {
+        use crate::app::simulation::position_is_reconstructed;
+        use chrono::Datelike;
+
+        // No kernels in ".", so this is the analytic ephemeris in both builds.
+        let ephemeris = SpiceEphemeris::new(std::path::Path::new("."));
+        for date in [
+            DATE_PICKER_MIN,
+            NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
+            DATE_PICKER_MAX,
+        ] {
+            let elapsed =
+                unix_days(date.year(), date.month(), date.day()) - ephemeris.unix_days_at(0.0);
+            let from_sun = BODIES
+                .iter()
+                // The ephemeris does not place these; they sit beside their primary.
+                .filter(|spec| !position_is_reconstructed(spec.spice_target))
+                .map(|spec| DVec3::from(ephemeris.position_au(spec.spice_target, elapsed)).length())
+                .fold(0.0, f64::max)
+                * AU_TO_SCENE_UNITS;
+            // Zoomed all the way out from the outermost body, looking at one
+            // equally far out on the Sun's other side.
+            let farthest = f64::from(MAX_ORBIT_DISTANCE) + 2.0 * from_sun;
+            assert!(
+                farthest < f64::from(STARFIELD_RADIUS),
+                "on {date} a body can be {farthest:.0} units away, behind the sky"
+            );
+        }
     }
 }

@@ -1,8 +1,8 @@
 use super::types::{
     BODIES, BodyRuntime, CameraMode, FREE_CAMERA_BOOST_MULTIPLIER, FREE_CAMERA_LOOK_SENSITIVITY,
-    FREE_CAMERA_MAX_SPEED, FREE_CAMERA_MIN_SPEED, FREE_CAMERA_SPEED_FACTOR, MainCamera,
-    ORBIT_KEY_ROTATE_SPEED, ORBIT_KEY_ZOOM_RATE, OrbitCameraState, RenderOrigin, RenderSettings,
-    SimulationState, drawn_size_factor,
+    FREE_CAMERA_MAX_SPEED, FREE_CAMERA_MIN_SPEED, FREE_CAMERA_SPEED_FACTOR, HoldRenderOrigin,
+    MainCamera, ORBIT_KEY_ROTATE_SPEED, ORBIT_KEY_ZOOM_RATE, OrbitCameraState, RenderOrigin,
+    RenderSettings, SimulationState, drawn_size_factor,
 };
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -35,13 +35,10 @@ pub(super) fn handle_jump_requests(
 
     if let Some(&target_position) = body_runtime.positions.get(target_index) {
         orbit_camera.target = target_position;
-        // Only directions are derived from these, so f32 is precise enough.
         match parent_body_index(target_index).and_then(|i| body_runtime.positions.get(i)) {
-            Some(parent_position) => orient_camera_away_from_parent(
-                &mut orbit_camera,
-                target_position.as_vec3(),
-                parent_position.as_vec3(),
-            ),
+            Some(parent_position) => {
+                orient_camera_away_from_parent(&mut orbit_camera, target_position, *parent_position)
+            }
             None => orient_camera_toward_sunward(&mut orbit_camera, target_position.as_vec3()),
         }
     }
@@ -208,7 +205,7 @@ pub(super) fn orbit_camera_input(
         .normalize_or_zero();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = Vec3::Y;
-        let pan_scale = (orbit_camera.distance * 0.0024).max(0.0005);
+        let pan_scale = pan_units_per_pixel(orbit_camera.distance);
         let pan = ((-right * delta.x + up * delta.y) * pan_scale).as_dvec3();
         orbit_camera.target += pan;
         // Remember the pan relative to the tracked body, or
@@ -300,11 +297,20 @@ pub(super) fn free_camera_input(
     } else {
         1.0
     };
-    let speed = (nearest * FREE_CAMERA_SPEED_FACTOR)
-        .clamp(FREE_CAMERA_MIN_SPEED, FREE_CAMERA_MAX_SPEED)
-        * boost;
+    let speed = free_camera_speed(nearest) * boost;
 
     orbit_camera.free_position += (movement * speed * time.delta_secs()).as_dvec3();
+}
+
+/// World units the orbit pivot moves per pixel of a shift-drag.
+fn pan_units_per_pixel(orbit_distance: f32) -> f32 {
+    orbit_distance * 0.0024
+}
+
+/// Free-camera speed, before any boost, in world units per second.
+fn free_camera_speed(nearest_body_distance: f32) -> f32 {
+    (nearest_body_distance * FREE_CAMERA_SPEED_FACTOR)
+        .clamp(FREE_CAMERA_MIN_SPEED, FREE_CAMERA_MAX_SPEED)
 }
 
 pub(super) fn track_selected_body(
@@ -330,12 +336,44 @@ pub(super) fn track_selected_body(
     orbit_camera.target = target_position + orbit_camera.pan_offset;
 }
 
+/// How far a held render origin may fall behind the camera, in distances to the
+/// nearest body. Over 2, so that orbiting the body never moves it.
+const HELD_ORIGIN_REACH: f64 = 4.0;
+
+/// Upper limit of the same in scene units, because the sky sphere is centred on
+/// the origin: 0.02° of sky, under a pixel.
+const HELD_ORIGIN_MAX_LAG: f64 = 400.0;
+
+/// The render origin for a camera at `eye` under `HoldRenderOrigin`: a point at a
+/// fixed offset from the nearest body, so that the body stays put in render space
+/// even while the simulation runs. It moves to the camera when that gets too far
+/// away or nearer to another body.
+fn held_origin(body_runtime: &BodyRuntime, eye: DVec3, held: &mut Option<(usize, DVec3)>) -> DVec3 {
+    let Some(nearest) = nearest_body_index(body_runtime, eye) else {
+        return eye;
+    };
+    let body = body_runtime.positions[nearest];
+    let reach = (body.distance(eye) * HELD_ORIGIN_REACH).min(HELD_ORIGIN_MAX_LAG);
+    if let Some((index, offset)) = *held
+        && index == nearest
+        && (body + offset).distance(eye) <= reach
+    {
+        return body + offset;
+    }
+    *held = Some((nearest, eye - body));
+    eye
+}
+
 /// Builds the camera's final pose and makes its world position the floating
-/// origin (`RenderOrigin`): the camera itself always renders at `(0, 0, 0)`,
-/// and `render::apply_render_origin` places everything else relative to it.
+/// origin (`RenderOrigin`), so the camera itself renders at `(0, 0, 0)` and
+/// `render::apply_render_origin` places everything else relative to it.
+/// Under `HoldRenderOrigin` the origin only stays near the camera.
 pub(super) fn update_camera_transform(
     mut camera_query: Query<&mut Transform, (With<MainCamera>, With<Camera3d>)>,
     orbit_camera: Res<OrbitCameraState>,
+    body_runtime: Res<BodyRuntime>,
+    hold: Res<HoldRenderOrigin>,
+    mut held: Local<Option<(usize, DVec3)>>,
     mut render_origin: ResMut<RenderOrigin>,
 ) {
     let Ok(mut transform) = camera_query.single_mut() else {
@@ -354,8 +392,13 @@ pub(super) fn update_camera_transform(
         ),
     };
 
-    render_origin.0 = eye;
-    *transform = Transform::IDENTITY.looking_to(forward, Vec3::Y);
+    render_origin.0 = if hold.0 {
+        held_origin(&body_runtime, eye, &mut held)
+    } else {
+        eye
+    };
+    *transform =
+        Transform::from_translation((eye - render_origin.0).as_vec3()).looking_to(forward, Vec3::Y);
 }
 
 fn compute_target_distance_for_body(visual_radius: f32) -> f32 {
@@ -472,8 +515,8 @@ fn orient_camera_toward_sunward(orbit_camera: &mut OrbitCameraState, target_posi
 /// parent instead, so it's reliably visible behind the moon.
 fn orient_camera_away_from_parent(
     orbit_camera: &mut OrbitCameraState,
-    target_position: Vec3,
-    parent_position: Vec3,
+    target_position: DVec3,
+    parent_position: DVec3,
 ) {
     // `moon_view_direction` already carries the elevation bias, so the angles
     // are set directly rather than through `orient_camera_toward_direction`
@@ -500,16 +543,17 @@ const MIN_SUNLIT_VIEW_DOT: f32 = 0.35;
 /// that surfaced this). Rotating by the *minimum* angle keeps the parent as
 /// close to frame as the lighting allows, and leaves an already-lit anti-parent
 /// view untouched.
-fn moon_view_direction(target_position: Vec3, parent_position: Vec3) -> Vec3 {
+fn moon_view_direction(target_position: DVec3, parent_position: DVec3) -> Vec3 {
     // The elevation bias is folded in up front: it is a fixed offset against a
     // moon's small orbital radius (for Charon it dominates outright), so
     // applying it afterwards would tilt the camera back off the lit side.
-    let offset = (target_position - parent_position) + Vec3::Y * ELEVATION_BIAS;
+    // Subtracted in f64: Charon's orbit is only a few f32 steps wide out there.
+    let offset = (target_position - parent_position).as_vec3() + Vec3::Y * ELEVATION_BIAS;
     let Some(anti_parent) = offset.try_normalize() else {
         return offset;
     };
     // The Sun sits at the scene origin, so this points from the moon to it.
-    let Some(sunward) = (-target_position).try_normalize() else {
+    let Some(sunward) = (-target_position).as_vec3().try_normalize() else {
         return offset;
     };
 
@@ -570,7 +614,7 @@ mod tests {
         let target = parent - Vec3::new(2.0, 0.0, 0.0);
         let biased_anti_parent = (target - parent) + Vec3::Y * ELEVATION_BIAS;
 
-        let direction = moon_view_direction(target, parent);
+        let direction = moon_view_direction(target.as_dvec3(), parent.as_dvec3());
 
         // Unrotated: still the plain anti-parent direction plus elevation bias.
         assert!((direction - biased_anti_parent).length() < 1e-5);
@@ -591,7 +635,7 @@ mod tests {
             "test setup should start essentially unlit"
         );
 
-        let direction = moon_view_direction(target, parent);
+        let direction = moon_view_direction(target.as_dvec3(), parent.as_dvec3());
 
         // Now lit to the required threshold, and no further.
         let lit_dot = direction.normalize().dot(sunward);
@@ -611,7 +655,9 @@ mod tests {
         let target = parent + Vec3::new(0.0, 0.0, 0.033);
         let sunward = (-target).normalize();
 
-        let lit_dot = moon_view_direction(target, parent).normalize().dot(sunward);
+        let lit_dot = moon_view_direction(target.as_dvec3(), parent.as_dvec3())
+            .normalize()
+            .dot(sunward);
 
         assert!(
             lit_dot >= MIN_SUNLIT_VIEW_DOT - 1e-4,
@@ -624,7 +670,7 @@ mod tests {
         // Coincident bodies: only the elevation bias survives, and it must not
         // produce a NaN direction.
         let parent = Vec3::new(1000.0, 0.0, 0.0);
-        assert!(moon_view_direction(parent, parent).is_finite());
+        assert!(moon_view_direction(parent.as_dvec3(), parent.as_dvec3()).is_finite());
     }
 
     #[test]
@@ -732,7 +778,11 @@ mod tests {
             free_pitch: 0.0,
         };
 
-        orient_camera_away_from_parent(&mut camera, moon_position, planet_position);
+        orient_camera_away_from_parent(
+            &mut camera,
+            moon_position.as_dvec3(),
+            planet_position.as_dvec3(),
+        );
 
         assert!(camera.yaw.is_finite());
         assert!(camera.pitch.is_finite());
@@ -768,6 +818,35 @@ mod tests {
     }
 
     #[test]
+    fn held_origin_follows_the_body_and_not_the_camera() {
+        let distance = 0.0256;
+        let mut bodies = BodyRuntime {
+            positions: vec![DVec3::ZERO, DVec3::new(250.0, 0.0, 0.0)],
+        };
+        let mut held = None;
+        let eye =
+            |body: DVec3, turn: f64| body + DVec3::new(turn.cos(), 0.0, turn.sin()) * distance;
+        let first = held_origin(&bodies, eye(bodies.positions[1], 0.0), &mut held);
+        let offset = first - bodies.positions[1];
+
+        // A full orbit around a body that moves by many times that distance.
+        for step in 1..=628 {
+            bodies.positions[1].z += 0.01;
+            let body = bodies.positions[1];
+            let origin = held_origin(&bodies, eye(body, f64::from(step) * 0.01), &mut held);
+            assert!((origin - body).distance(offset) < 1e-9, "moved at {step}");
+        }
+
+        // Out of reach, or beside another body, it returns to the camera.
+        for far in [
+            bodies.positions[1] + DVec3::Y * 500.0,
+            DVec3::new(3.0, 0.0, 0.0),
+        ] {
+            assert_eq!(held_origin(&bodies, far, &mut held), far);
+        }
+    }
+
+    #[test]
     fn nearest_body_index_picks_closest() {
         let body_runtime = BodyRuntime {
             positions: vec![
@@ -789,5 +868,97 @@ mod tests {
         };
         assert_eq!(nearest_body_index(&body_runtime, DVec3::ZERO), None);
         assert_eq!(nearest_body_distance(&body_runtime, DVec3::ZERO), 0.0);
+    }
+
+    #[test]
+    fn camera_steps_stay_small_next_to_the_inspected_body() {
+        // The distance-proportional rules alone give 2 % of a radius per frame
+        // and 0.3 % per pixel here; the limits leave room for a slow floor.
+        const MAX_FLIGHT_STEP_RADII: f32 = 0.05;
+        const MAX_PAN_STEP_RADII: f32 = 0.01;
+
+        let mut too_fast = Vec::new();
+        for body in &BODIES {
+            let radius = body.visual_radius * drawn_size_factor(body, true);
+            // One radius above the surface, unboosted, at the frame-rate cap.
+            let flight =
+                free_camera_speed(2.0 * radius) / crate::app::types::MAX_FRAME_RATE as f32 / radius;
+            let pan = pan_units_per_pixel(ORBIT_MIN_RADIUS_MULTIPLE * radius) / radius;
+            if flight > MAX_FLIGHT_STEP_RADII || pan > MAX_PAN_STEP_RADII {
+                too_fast.push(format!(
+                    "{}: flies {flight:.3} radii per frame, pans {pan:.3} radii per pixel",
+                    body.display_name
+                ));
+            }
+        }
+        assert!(too_fast.is_empty(), "{too_fast:#?}");
+    }
+
+    #[test]
+    fn jump_to_charon_aims_as_precisely_as_f64() {
+        use crate::app::types::AU_TO_SCENE_UNITS;
+        use crate::app::util::eclipj2000_to_scene;
+        use crate::ephemeris::{CHARON_ORBIT, heliocentric_orbit, satellite_offset_au};
+        use bevy::ecs::system::RunSystemOnce;
+
+        // `moon_view_direction`, in f64 throughout.
+        fn exact_view(target: DVec3, parent: DVec3) -> DVec3 {
+            let anti_parent =
+                ((target - parent) + DVec3::Y * f64::from(ELEVATION_BIAS)).normalize();
+            let sunward = -target.normalize();
+            let min_dot = f64::from(MIN_SUNLIT_VIEW_DOT);
+            let lit_dot = anti_parent.dot(sunward);
+            if lit_dot >= min_dot {
+                return anti_parent;
+            }
+            let axis = anti_parent.cross(sunward).normalize();
+            bevy::math::DQuat::from_axis_angle(axis, lit_dot.acos() - min_dot.acos()) * anti_parent
+        }
+
+        let index_of = |name: &str| BODIES.iter().position(|b| b.display_name == name).unwrap();
+        let (pluto, charon) = (index_of("Pluto"), index_of("Charon"));
+
+        let mut worst_deg = 0.0_f64;
+        for step in 0..64 {
+            let unix_days = 20_809.0 + f64::from(step) * 0.1;
+            let orbit = heliocentric_orbit(BODIES[pluto].spice_target, unix_days).unwrap();
+            let parent = eclipj2000_to_scene(orbit.position_au(), AU_TO_SCENE_UNITS);
+            let target = parent
+                + eclipj2000_to_scene(
+                    satellite_offset_au(&CHARON_ORBIT, unix_days),
+                    AU_TO_SCENE_UNITS,
+                );
+
+            let mut positions = vec![DVec3::ZERO; BODIES.len()];
+            positions[pluto] = parent;
+            positions[charon] = target;
+            let mut world = World::new();
+            world.insert_resource(BodyRuntime { positions });
+            world.insert_resource(RenderSettings::default());
+            world.insert_resource(SimulationState {
+                jump_request: Some(charon),
+                ..default()
+            });
+            world.insert_resource(OrbitCameraState {
+                mode: CameraMode::Orbit,
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 10.0,
+                min_distance: 0.05,
+                max_distance: 100.0,
+                target: DVec3::ZERO,
+                pan_offset: DVec3::ZERO,
+                free_position: DVec3::ZERO,
+                free_yaw: 0.0,
+                free_pitch: 0.0,
+            });
+            world.run_system_once(handle_jump_requests).unwrap();
+
+            let camera = world.resource::<OrbitCameraState>();
+            let aimed = direction_from_look_angles(camera.yaw, camera.pitch).as_dvec3();
+            let error = aimed.angle_between(exact_view(target, parent));
+            worst_deg = worst_deg.max(error.to_degrees());
+        }
+        assert!(worst_deg < 0.01, "view direction is {worst_deg:.3} deg off");
     }
 }

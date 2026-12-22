@@ -26,6 +26,10 @@
 //!   held, but over empty slots.
 //! - The camera covers the whole window while it is on, under the side panel
 //!   (`fit_view_under_panel`): Solari's shaders ignore a viewport's offset.
+//! - The render origin keeps still relative to the nearest body while it is on
+//!   (`HoldRenderOrigin`). Solari reuses last frame's samples by render-space
+//!   position, so an origin that follows the camera discarded them whenever the
+//!   camera moved, which showed as black specks.
 //! - The camera's settings differ from Solari's defaults (`solari_settings`):
 //!   ReSTIR is on because macOS has no denoiser, and the world cache cells are
 //!   shrunk to suit this scene's scale.
@@ -43,7 +47,9 @@
 //!   while Solari is on and divides it back out when `R` turns it off.
 
 use super::render::{apply_lighting_preset, fit_viewport_beside_panel};
-use super::types::{BODIES, LightingRig, MainCamera, SIDE_PANEL_WIDTH_PX, SimulationState};
+use super::types::{
+    BODIES, HoldRenderOrigin, LightingRig, MainCamera, SIDE_PANEL_WIDTH_PX, SimulationState,
+};
 use bevy::camera::{CameraMainTextureUsages, Exposure, SubCameraView};
 use bevy::diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin};
 use bevy::light::NotShadowCaster;
@@ -141,7 +147,12 @@ fn solari_settings() -> SolariLighting {
     }
 }
 
-fn enable_on_main_camera(mut commands: Commands, camera: Single<Entity, With<MainCamera>>) {
+fn enable_on_main_camera(
+    mut commands: Commands,
+    camera: Single<Entity, With<MainCamera>>,
+    mut hold_origin: ResMut<HoldRenderOrigin>,
+) {
+    hold_origin.0 = true;
     commands
         .entity(*camera)
         .insert((
@@ -264,11 +275,13 @@ fn toggle_raytracing(
     keys: Res<ButtonInput<KeyCode>>,
     camera: Single<(Entity, Has<SolariLighting>), With<MainCamera>>,
     raytracing_meshes: Query<Entity, With<RaytracingMesh3d>>,
+    mut hold_origin: ResMut<HoldRenderOrigin>,
 ) {
     if !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
     let (entity, enabled) = *camera;
+    hold_origin.0 = !enabled;
     if enabled {
         commands
             .entity(entity)

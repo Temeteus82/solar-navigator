@@ -12,7 +12,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // z = specular strength
 // w = ambient floor
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> lighting: vec4<f32>;
-// xyz = parent planet heliocentric position (relative to the Sun)
+// xyz = parent planet's render-space position
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> planet_position: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var color_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var color_sampler: sampler;
@@ -33,15 +33,12 @@ fn sigmoid_terminator(x: f32, k: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let render_pos = in.world_position.xyz;
-    // Everything below works heliocentrically: the Sun at the origin.
-    let world_pos = render_pos - sun_position.xyz;
     // Ring mesh normals point along +Y in local space; the ring is two-sided,
     // so use the absolute dot-product for lighting and pick whichever face
     // is currently pointing toward the sun.
     let raw_normal = safe_normalize(in.world_normal);
 
-    let to_sun_vec = -world_pos;
-    let to_sun = safe_normalize(to_sun_vec);
+    let to_sun = safe_normalize(sun_position.xyz - render_pos);
     let to_view = safe_normalize(view.world_position - render_pos);
 
     // Sample the color/alpha strip radially. ring_mesh emits UV.y = 0 at the
@@ -54,18 +51,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // ---- Eclipse: cylindrical shadow cast by the planet onto the ring ----
     //
-    // The sun is a point at the origin. The fragment lies on the ray
-    //     r(t) = t * dir,  dir = world_pos / |world_pos|
-    // at parameter `frag_dist`. The planet is in shadow of the fragment iff
-    // the planet centre is close to that ray AND lies between the sun and
-    // the fragment.
-    let frag_dist = length(world_pos);
-    let frag_dir = world_pos / max(frag_dist, 1e-6);
-    let t_closest = dot(planet_position.xyz, frag_dir);
-    let closest_point = frag_dir * t_closest;
-    let perp_dist = length(planet_position.xyz - closest_point);
+    // A fragment is in shadow when it lies beyond the planet along the sunlight
+    // and close to the line from the Sun through the planet's centre. Measured
+    // from the planet: from the Sun, the f32 rounding at Saturn's distance is
+    // coarse enough to roughen the shadow's edge.
+    let from_planet = render_pos - planet_position.xyz;
+    let beyond = -dot(from_planet, to_sun);
+    let perp_dist = length(from_planet + to_sun * beyond);
 
-    let in_shadow_range = step(0.0, t_closest) * step(t_closest, frag_dist);
+    let in_shadow_range = step(0.0, beyond);
     let umbra_radius = max(params.z, 1e-4);
     // Soft penumbra band: full shadow inside ~85% of the umbra, fading to
     // none at ~120% of it.
