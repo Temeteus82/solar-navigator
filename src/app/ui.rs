@@ -8,7 +8,7 @@ use super::types::{
 use super::util::format_simulation_speed;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use egui_phosphor::fill as icon;
 
 #[allow(clippy::too_many_arguments)]
@@ -123,8 +123,7 @@ pub(super) fn draw_side_panel(
                             format!("{} running", icon::PLAY)
                         };
                         let elapsed_days = simulation_state.elapsed_simulation_days;
-                        let current_utc = simulation_epoch.start_utc
-                            + ChronoDuration::milliseconds((elapsed_days * 86_400_000.0) as i64);
+                        let current_utc = date_at(simulation_epoch.start_utc, elapsed_days);
                         ui.label(format!(
                             "Date: {}",
                             current_utc.format("%Y-%m-%d %H:%M:%S UTC")
@@ -198,10 +197,8 @@ pub(super) fn draw_side_panel(
                             simulation_state.picker_year = date.year();
                             simulation_state.picker_month = date.month();
                             simulation_state.picker_day = date.day();
-                            let target = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-                            let diff = target.signed_duration_since(simulation_epoch.start_utc);
                             simulation_state.elapsed_simulation_days =
-                                diff.num_seconds() as f64 / 86_400.0;
+                                elapsed_days_at_midnight(date, simulation_epoch.start_utc);
                             trails.clear();
                         }
                         if let Some((first, last)) = date_picker_range.kernel_coverage {
@@ -389,6 +386,18 @@ pub(super) fn draw_side_panel(
     Ok(())
 }
 
+/// The date the panel shows `elapsed_days` after launch, to the nearest
+/// millisecond: cutting the fraction off would show midnight as the day before.
+fn date_at(start_utc: DateTime<Utc>, elapsed_days: f64) -> DateTime<Utc> {
+    start_utc + ChronoDuration::milliseconds((elapsed_days * 86_400_000.0).round() as i64)
+}
+
+/// Simulation time, in days from launch, at 00:00 UTC on `date`.
+fn elapsed_days_at_midnight(date: NaiveDate, start_utc: DateTime<Utc>) -> f64 {
+    let target = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
+    target.signed_duration_since(start_utc).num_milliseconds() as f64 / 86_400_000.0
+}
+
 fn days_in_month(year: i32, month: u32) -> u32 {
     let (next_year, next_month) = if month == 12 {
         (year + 1, 1)
@@ -436,5 +445,31 @@ mod tests {
         assert_eq!(format_radius(1.0), "1.00 km");
         assert_eq!(format_radius(6_371.0), "6371.0 km");
         assert_eq!(format_radius(696_000.0), "696000 km");
+    }
+
+    #[test]
+    fn jumping_to_a_date_shows_that_date() {
+        use super::{date_at, elapsed_days_at_midnight};
+        use chrono::{Duration, NaiveDate, TimeZone, Utc};
+
+        let mut wrong = Vec::new();
+        // Launch times through a day, each with a different millisecond part.
+        for launch in 0..500_i64 {
+            let start_utc = Utc.with_ymd_and_hms(2026, 12, 22, 0, 0, 0).unwrap()
+                + Duration::milliseconds(launch * 172_799);
+            for (year, month, day) in [(1900, 3, 1), (2000, 1, 1), (2030, 1, 1), (2100, 6, 15)] {
+                let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+                let shown = date_at(start_utc, elapsed_days_at_midnight(date, start_utc));
+                if shown.date_naive() != date {
+                    wrong.push(format!("{date} from {start_utc} shows {shown}"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} jumps land on the wrong day, e.g. {}",
+            wrong.len(),
+            wrong[0]
+        );
     }
 }

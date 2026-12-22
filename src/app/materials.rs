@@ -66,7 +66,7 @@ impl Material for PlanetAtmosphereMaterial {
 /// is the Sun's render-space position (refreshed each frame by
 /// `render::sync_shader_sun_positions`), which it subtracts from each
 /// fragment's render-space position. `planet_position.xyz` is the parent
-/// planet's heliocentric (world-space) centre, updated each frame from
+/// planet's render-space centre, updated each frame from
 /// `BodyRuntime::positions` by `simulation::sync_ring_material_uniforms`.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub(super) struct PlanetRingMaterial {
@@ -84,7 +84,7 @@ pub(super) struct PlanetRingMaterial {
     /// w = ambient floor (so the unlit side isn't pitch-black)
     #[uniform(2)]
     pub(super) lighting: Vec4,
-    /// xyz = parent planet world-space position; w unused.
+    /// xyz = parent planet's render-space position; w unused.
     #[uniform(3)]
     pub(super) planet_position: Vec4,
     #[texture(4)]
@@ -150,5 +150,85 @@ impl MaterialExtension for CloudMask {
 
     fn enable_shadows() -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{
+        AU_TO_SCENE_UNITS, BODIES, RingSpec, drawn_size_factor, ring_rotation,
+    };
+    use super::super::util::eclipj2000_to_scene;
+    use crate::ephemeris::heliocentric_orbit;
+    use bevy::math::DVec3;
+    use bevy::prelude::*;
+    use std::f64::consts::TAU;
+
+    /// `shadow_intensity` of `planet_ring.wesl`, in the shader's own precision.
+    fn shader_shadow(render_pos: Vec3, sun: Vec3, planet: Vec3, planet_radius: f32) -> f32 {
+        let to_sun = (sun - render_pos).normalize();
+        let from_planet = render_pos - planet;
+        let beyond = -from_planet.dot(to_sun);
+        let perp_dist = (from_planet + to_sun * beyond).length();
+        if beyond < 0.0 {
+            return 0.0;
+        }
+        let t = ((perp_dist - planet_radius * 0.85) / (planet_radius * 0.35)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The same shadow with everything in f64.
+    fn exact_shadow(world_pos: DVec3, planet: DVec3, planet_radius: f64) -> f64 {
+        let frag_dist = world_pos.length();
+        let frag_dir = world_pos / frag_dist;
+        let t_closest = planet.dot(frag_dir);
+        let perp_dist = (planet - frag_dir * t_closest).length();
+        if t_closest < 0.0 || t_closest > frag_dist {
+            return 0.0;
+        }
+        let t = ((perp_dist - planet_radius * 0.85) / (planet_radius * 0.35)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    #[test]
+    fn ring_shadow_is_smooth_at_true_scale() {
+        let shader = include_str!("../../assets/shaders/planet_ring.wesl");
+        assert!(
+            shader.contains("let perp_dist = length(from_planet + to_sun * beyond);"),
+            "the shader's shadow changed: update `shader_shadow` to match"
+        );
+
+        let saturn = BODIES.iter().find(|b| b.display_name == "Saturn").unwrap();
+        let RingSpec {
+            inner_radius,
+            outer_radius,
+        } = saturn.rings.unwrap();
+        let size = f64::from(drawn_size_factor(saturn, true));
+        let radius = f64::from(saturn.visual_radius) * size;
+        let orbit = heliocentric_orbit(saturn.spice_target, 20_809.0).unwrap();
+        let planet = eclipj2000_to_scene(orbit.position_au(), AU_TO_SCENE_UNITS);
+        let tilt = ring_rotation(saturn).as_dquat();
+        let eye = planet + tilt * DVec3::new(0.0, 1.2, -2.0) * radius;
+
+        let mut worst = 0.0_f64;
+        for angle in 0..1_440 {
+            let (sin, cos) = (f64::from(angle) / 1_440.0 * TAU).sin_cos();
+            for step in 0..=100 {
+                let across = f64::from(step) / 100.0;
+                let ring_radius =
+                    f64::from(inner_radius).lerp(f64::from(outer_radius), across) * size;
+                let point = planet + tilt * DVec3::new(cos, 0.0, sin) * ring_radius;
+                // The inputs the shader gets, all relative to the camera.
+                let shaded = shader_shadow(
+                    (point - eye).as_vec3(),
+                    (-eye).as_vec3(),
+                    (planet - eye).as_vec3(),
+                    radius as f32,
+                );
+                worst = worst.max((f64::from(shaded) - exact_shadow(point, planet, radius)).abs());
+            }
+        }
+        // One step of an 8-bit display.
+        assert!(worst < 1.0 / 255.0, "shadow is off by up to {worst:.4}");
     }
 }

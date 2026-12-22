@@ -4,15 +4,16 @@ use super::types::{
     AU_TO_SCENE_UNITS, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, BodyRuntime, BodySpec,
     BodyTrails, CameraMode, CloudKind, CloudLayer, CloudOf, DEFAULT_ORBIT_DISTANCE,
     EphemerisResource, HorizonsSyncState, MAX_SIMULATION_RATE_MULTIPLIER,
-    MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, PlanetRing, RenderSettings, RingOf,
-    SECONDS_PER_DAY, SimulationState, SpinModel, WorldPosition, drawn_size_factor, pole_rotation,
+    MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, PlanetRing, RenderOrigin, RenderSettings,
+    RingOf, SECONDS_PER_DAY, SimulationState, SpinModel, WorldPosition, drawn_size_factor,
+    pole_rotation,
 };
 use super::util::eclipj2000_to_scene;
 use crate::ephemeris::{
     CALLISTO_ORBIT, CHARON_ORBIT, EUROPA_ORBIT, GANYMEDE_ORBIT, IO_ORBIT, SatelliteOrbit,
     earth_rotation_angle_radians, iau_prime_meridian_radians, satellite_offset_au,
 };
-use bevy::math::DVec3;
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -159,9 +160,7 @@ fn charon_relative_scene_offset(unix_days: f64, au_to_scene_units: f64) -> DVec3
     let Some(pluto_index) = body_index_for_target("PLUTO BARYCENTER") else {
         return analytic;
     };
-    let pluto_pole = BODIES[pluto_index].pole_scene().as_vec3();
-    let tilt = Quat::from_rotation_arc(Vec3::Y, pluto_pole);
-    tilt.mul_vec3(analytic.as_vec3()).as_dvec3()
+    DQuat::from_rotation_arc(DVec3::Y, BODIES[pluto_index].pole_scene()) * analytic
 }
 
 /// Galilean moons, with the orbit each is placed on relative to Jupiter.
@@ -336,11 +335,11 @@ pub(super) fn sync_ring_positions(
     }
 }
 
-/// Pushes the parent planet's current world-space (heliocentric) position
-/// into each ring material's `planet_position` uniform so the WESL shader can
+/// Pushes the parent planet's current render-space position into each ring material's `planet_position` uniform so the WESL shader can
 /// compute the cylindrical eclipse cast by the planet onto the ring disc.
 pub(super) fn sync_ring_material_uniforms(
     body_runtime: Res<BodyRuntime>,
+    render_origin: Res<RenderOrigin>,
     render_settings: Res<RenderSettings>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
     ring_query: Query<(&RingOf, &MeshMaterial3d<PlanetRingMaterial>), With<PlanetRing>>,
@@ -352,8 +351,7 @@ pub(super) fn sync_ring_material_uniforms(
         let Some(mut material) = ring_materials.get_mut(&material_handle.0) else {
             continue;
         };
-        let p = position.as_vec3();
-        material.planet_position = Vec4::new(p.x, p.y, p.z, 0.0);
+        material.planet_position = (position - render_origin.0).as_vec3().extend(0.0);
         // The umbra is as wide as the planet is drawn.
         let spec = &BODIES[ring.index];
         material.params.z =
@@ -783,5 +781,65 @@ mod tests {
 
         assert!((actual_separation - expected_separation).abs() < 1e-12);
         assert!((reconstructed_barycenter - original_barycenter).length() < 1e-12);
+    }
+
+    #[cfg(feature = "spice")]
+    #[test]
+    fn bodies_do_not_jump_at_the_edges_of_the_kernel() {
+        use super::super::types::{
+            AU_TO_SCENE_UNITS, BODIES, MAX_FRAME_RATE, MAX_SIMULATION_RATE_MULTIPLIER,
+            SECONDS_PER_DAY,
+        };
+        use super::eclipj2000_to_scene;
+
+        let (_guard, ephemeris) = crate::ephemeris::spice_ephemeris_for_test();
+        let (first, last) = ephemeris.spice_coverage_unix_days().expect("coverage");
+        let frame_days = MAX_SIMULATION_RATE_MULTIPLIER / MAX_FRAME_RATE / SECONDS_PER_DAY;
+        let step = 1e-3; // days either side of the edge, well under one frame
+
+        let mut jumps = Vec::new();
+        for (edge, outward) in [(first, -1.0), (last, 1.0)] {
+            for spec in BODIES
+                .iter()
+                .filter(|spec| !position_is_reconstructed(spec.spice_target))
+            {
+                let at = |days_past_edge: f64| {
+                    let unix_days = edge + outward * days_past_edge;
+                    let elapsed = unix_days - ephemeris.unix_days_at(0.0);
+                    eclipj2000_to_scene(
+                        ephemeris.position_au(spec.spice_target, elapsed),
+                        AU_TO_SCENE_UNITS,
+                    )
+                };
+                let jump = at(step).distance(at(-step));
+                let frame_motion = at(-step).distance(at(-step - frame_days));
+                if jump > frame_motion {
+                    jumps.push(format!(
+                        "{} jumps {jump:.3} units at unix day {edge:.0}; one frame at top speed \
+                         moves it {frame_motion:.3}",
+                        spec.display_name
+                    ));
+                }
+            }
+        }
+        assert!(jumps.is_empty(), "{jumps:#?}");
+    }
+
+    #[test]
+    fn charon_offset_keeps_f64_precision() {
+        use super::satellite_scene_offset;
+        use bevy::math::DQuat;
+
+        // Metres per unit when the offset is asked for in metres per AU.
+        let metres_per_au = KM_PER_AU * 1_000.0;
+        let tilt = DQuat::from_rotation_arc(DVec3::Y, body("Pluto").pole_scene());
+        let worst_metres = (0..2_000)
+            .map(|step| {
+                let unix_days = 20_809.0 + f64::from(step) * 0.01;
+                let exact = tilt * satellite_scene_offset(&CHARON_ORBIT, unix_days, metres_per_au);
+                charon_relative_scene_offset(unix_days, metres_per_au).distance(exact)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst_metres < 1.0, "Charon is {worst_metres:.2} m off");
     }
 }

@@ -14,6 +14,7 @@ mod ui;
 mod util;
 
 use crate::ephemeris::{SpiceEphemeris, build_horizons_client};
+use bevy::light::SimulationLightSystems;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::math::DVec3;
 use bevy::pbr::MaterialPlugin;
@@ -30,8 +31,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use types::{
     AppPaths, AppStatus, BODIES, BodyRuntime, BodyTrails, DatePickerRange, EnvironmentMapFiltered,
-    EphemerisResource, HorizonsHttpClient, HorizonsSyncState, OrbitCameraState, RenderOrigin,
-    RenderSettings, SimulationEpoch, SimulationState, TextureStatus,
+    EphemerisResource, HoldRenderOrigin, HorizonsHttpClient, HorizonsSyncState, OrbitCameraState,
+    RenderOrigin, RenderSettings, SimulationEpoch, SimulationState, TextureStatus,
 };
 
 /// Log file mirroring the terminal output, overwritten on every run. Written to
@@ -98,6 +99,7 @@ pub(crate) fn run() {
         })
         .insert_resource(BodyTrails::new(BODIES.len()))
         .insert_resource(RenderOrigin::default())
+        .insert_resource(HoldRenderOrigin::default())
         .insert_resource(SimulationEpoch { start_utc })
         .insert_resource(date_picker_range)
         .insert_resource(OrbitCameraState {
@@ -106,7 +108,7 @@ pub(crate) fn run() {
             pitch: (55.0 / types::DEFAULT_ORBIT_DISTANCE).asin(),
             distance: types::DEFAULT_ORBIT_DISTANCE,
             min_distance: 0.05,
-            max_distance: 30_000.0,
+            max_distance: types::MAX_ORBIT_DISTANCE,
             target: DVec3::ZERO,
             pan_offset: DVec3::ZERO,
             free_position: DVec3::ZERO,
@@ -158,84 +160,21 @@ pub(crate) fn run() {
                 asteroids::spawn_asteroid_belt,
             )
                 .chain(),
-        )
-        .add_systems(
-            Update,
-            (
-                // Input that changes the clock runs before this frame's
-                // ephemeris pass, so a pause or Backspace reset shows at once.
-                (
-                    simulation::keyboard_controls,
-                    simulation::advance_simulation_time,
-                    simulation::update_body_positions,
-                )
-                    .chain(),
-                // Everything that reads `BodyRuntime::positions` waits for
-                // the ephemeris pass. `update_body_positions` is a NonSend
-                // system pinned to the main thread; without these edges a
-                // reader could run first on a worker and place an atmosphere
-                // or ring where its body was last frame — at the 100 000×
-                // speed cap that is half an Earth-halo radius behind.
-                (
-                    simulation::sync_atmosphere_positions,
-                    simulation::sync_cloud_layers,
-                    simulation::sync_ring_positions,
-                    simulation::sync_ring_material_uniforms,
-                    camera::toggle_camera_mode,
-                    camera::free_camera_input,
-                    // A jump moves the camera and clears any pan before
-                    // tracking follows the body.
-                    (
-                        simulation::apply_body_scale,
-                        camera::orbit_camera_input,
-                        camera::handle_jump_requests,
-                        camera::track_selected_body,
-                    )
-                        .chain(),
-                )
-                    .after(simulation::update_body_positions),
-                setup::process_horizons_sync_requests,
-                setup::poll_horizons_sync_task,
-                setup::refresh_texture_status,
-                setup::sync_environment_lighting_from_sky,
-                setup::freeze_filtered_environment_map,
-                asteroids::update_asteroid_positions,
-                asteroids::sync_asteroid_visibility,
-                setup::set_window_icon,
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                // Fixes this frame's floating origin, so it runs after every
-                // system that moves the camera; everything that reads
-                // `RenderOrigin` in `Update` runs after it.
-                camera::update_camera_transform
-                    .after(camera::handle_jump_requests)
-                    .after(camera::toggle_camera_mode)
-                    .after(camera::orbit_camera_input)
-                    .after(camera::free_camera_input)
-                    .after(camera::track_selected_body),
-                render::sync_shader_sun_positions.after(camera::update_camera_transform),
-                render::apply_lighting_preset,
-                render::scale_view_dependent_effects,
-                render::sync_visibility_toggles,
-                render::record_body_trails.after(simulation::update_body_positions),
-                render::draw_body_trails.after(camera::update_camera_transform),
-                render::draw_orbit_paths
-                    .after(camera::update_camera_transform)
-                    .after(simulation::update_body_positions),
-                render::update_window_title,
-            ),
-        )
-        .add_systems(
-            PostUpdate,
-            render::apply_render_origin.before(TransformSystems::Propagate),
-        )
-        .add_systems(
-            EguiPrimaryContextPass,
-            (theme::apply_theme, ui::draw_side_panel).chain(),
         );
+    add_update_systems(&mut app);
+    app.add_systems(
+        PostUpdate,
+        (
+            render::apply_render_origin.before(TransformSystems::Propagate),
+            render::fit_shadow_cascades
+                .after(SimulationLightSystems::UpdateDirectionalLightCascades)
+                .before(SimulationLightSystems::UpdateLightFrusta),
+        ),
+    )
+    .add_systems(
+        EguiPrimaryContextPass,
+        (theme::apply_theme, ui::draw_side_panel).chain(),
+    );
 
     // The raytracing experiment measures GPU cost by frame time, which the
     // 60 fps cap would hide; `raytracing.rs` also turns vsync off for this.
@@ -279,4 +218,120 @@ pub(crate) fn run() {
     }
 
     app.run();
+}
+
+/// The per-frame systems and their ordering, apart from the feature-gated ones
+/// `run` adds itself. Separate so a test can build this schedule without a window.
+fn add_update_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            // Input that changes the clock runs before this frame's
+            // ephemeris pass, so a pause or Backspace reset shows at once.
+            (
+                simulation::keyboard_controls,
+                simulation::advance_simulation_time,
+                simulation::update_body_positions,
+            )
+                .chain(),
+            // Everything that reads `BodyRuntime::positions` waits for
+            // the ephemeris pass. `update_body_positions` is a NonSend
+            // system pinned to the main thread; without these edges a
+            // reader could run first on a worker and place an atmosphere
+            // or ring where its body was last frame — at the 100 000×
+            // speed cap that is half an Earth-halo radius behind.
+            (
+                (
+                    simulation::sync_atmosphere_positions,
+                    simulation::sync_cloud_layers,
+                    simulation::sync_ring_positions,
+                    // Reads the clock rather than the positions.
+                    asteroids::update_asteroid_positions,
+                ),
+                // Everything that moves the camera, one after another. A jump
+                // moves it and clears any pan before tracking follows the body.
+                (
+                    simulation::apply_body_scale,
+                    camera::toggle_camera_mode,
+                    camera::free_camera_input,
+                    camera::orbit_camera_input,
+                    camera::handle_jump_requests,
+                    camera::track_selected_body,
+                )
+                    .chain(),
+            )
+                .chain()
+                .after(simulation::update_body_positions),
+            setup::process_horizons_sync_requests,
+            setup::poll_horizons_sync_task,
+            setup::refresh_texture_status,
+            setup::sync_environment_lighting_from_sky,
+            setup::freeze_filtered_environment_map,
+            asteroids::sync_asteroid_visibility,
+            setup::set_window_icon,
+        ),
+    )
+    .add_systems(
+        Update,
+        (
+            // Fixes this frame's floating origin, so it runs after the last
+            // system that moves the camera; everything that reads the camera
+            // or `RenderOrigin` in `Update` runs after it.
+            camera::update_camera_transform.after(camera::track_selected_body),
+            render::sync_shader_sun_positions.after(camera::update_camera_transform),
+            simulation::sync_ring_material_uniforms.after(camera::update_camera_transform),
+            render::apply_lighting_preset.after(camera::update_camera_transform),
+            render::scale_view_dependent_effects.after(camera::update_camera_transform),
+            render::sync_visibility_toggles,
+            (render::record_body_trails, render::draw_body_trails)
+                .chain()
+                .after(camera::update_camera_transform),
+            render::draw_orbit_paths
+                .after(camera::update_camera_transform)
+                .after(simulation::update_body_positions),
+            render::update_window_title,
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn systems_sharing_the_clock_bodies_or_camera_are_ordered() {
+        let mut app = App::new();
+        add_update_systems(&mut app);
+        let mut schedule = app
+            .world_mut()
+            .resource_mut::<Schedules>()
+            .remove(Update)
+            .unwrap();
+        schedule.initialize(app.world_mut()).unwrap();
+
+        let world = app.world();
+        let shared = [
+            world.component_id::<SimulationState>().unwrap(),
+            world.component_id::<BodyRuntime>().unwrap(),
+            world.component_id::<OrbitCameraState>().unwrap(),
+            world.component_id::<RenderOrigin>().unwrap(),
+        ];
+        // Initializing moves the systems out of the graph, names included.
+        let names: HashMap<_, _> = schedule
+            .systems()
+            .unwrap()
+            .map(|(key, system)| (key, system.name().shortname().to_string()))
+            .collect();
+        let unordered: Vec<_> = schedule
+            .graph()
+            .conflicting_systems()
+            .iter()
+            .filter(|(_, _, data)| data.iter().any(|id| shared.contains(id)))
+            .map(|(a, b, _)| format!("{} / {}", names[a], names[b]))
+            // A window title one frame late is harmless.
+            .filter(|pair| !pair.contains("update_window_title"))
+            .collect();
+        assert!(unordered.is_empty(), "{unordered:#?}");
+    }
 }

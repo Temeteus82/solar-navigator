@@ -389,8 +389,102 @@ enum EphemerisState {
         /// `spkcov`. Queries outside it use the analytic orbits instead of
         /// asking CSPICE, which would only signal `SPICE(SPKINSUFFDATA)`.
         coverage_et: Option<(f64, f64)>,
+        /// How the analytic orbits join the kernel at the start and end of
+        /// `coverage_et`.
+        edges: Option<[KernelEdge; 2]>,
     },
     Fallback,
+}
+
+/// The join of every kernel target at one end of the kernel's coverage.
+#[cfg(feature = "spice")]
+type KernelEdge = Vec<(&'static str, OrbitJoin)>;
+
+/// Turns and scales an analytic orbit about its primary so that it meets the
+/// kernel's at the edge of the coverage, in the same plane. Without it bodies
+/// jump there: Pluto by ~1 deg, and the Moon, whose analytic phase is
+/// arbitrary, to anywhere on its orbit.
+#[cfg(feature = "spice")]
+struct OrbitJoin {
+    analytic_axes: [[f64; 3]; 3],
+    kernel_axes: [[f64; 3]; 3],
+    scale: f64,
+}
+
+#[cfg(feature = "spice")]
+impl OrbitJoin {
+    /// From each orbit's position at the edge and one day inside the coverage.
+    fn new(analytic: [[f64; 3]; 2], kernel: [[f64; 3]; 2]) -> Self {
+        Self {
+            analytic_axes: orbit_axes(analytic),
+            kernel_axes: orbit_axes(kernel),
+            scale: length(kernel[0]) / length(analytic[0]),
+        }
+    }
+
+    fn apply(&self, analytic: [f64; 3]) -> [f64; 3] {
+        let along = self
+            .analytic_axes
+            .map(|axis| dot(axis, analytic) * self.scale);
+        std::array::from_fn(|i| (0..3).map(|k| along[k] * self.kernel_axes[k][i]).sum())
+    }
+}
+
+/// Orthonormal axes of the orbit through two positions: towards the first, the
+/// orbit normal, and their cross product.
+#[cfg(feature = "spice")]
+fn orbit_axes([position, other]: [[f64; 3]; 2]) -> [[f64; 3]; 3] {
+    let unit = |v: [f64; 3]| v.map(|c| c / length(v));
+    let radial = unit(position);
+    let normal = unit(cross(position, other));
+    [radial, normal, cross(normal, radial)]
+}
+
+#[cfg(feature = "spice")]
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[cfg(feature = "spice")]
+fn length(v: [f64; 3]) -> f64 {
+    dot(v, v).sqrt()
+}
+
+#[cfg(feature = "spice")]
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The joins at `et`, one end of the kernel's coverage; `inward_et` is a day
+/// inside it. `None` if the kernel cannot be read there.
+#[cfg(feature = "spice")]
+fn kernel_edge(
+    lock: &SpiceLock,
+    et: f64,
+    inward_et: f64,
+    unix_days_at_et: impl Fn(f64) -> f64,
+) -> Option<KernelEdge> {
+    let kernel = |target: &str, et: f64| {
+        let position = spice_position_au_at_et(lock, target, et, None)?;
+        if target != "MOON" {
+            return Some(position);
+        }
+        let earth = spice_position_au_at_et(lock, MOON_ORBIT.primary, et, None)?;
+        Some(std::array::from_fn(|axis| position[axis] - earth[axis]))
+    };
+    SPICE_TARGETS
+        .into_iter()
+        .map(|target| {
+            let analytic =
+                [et, inward_et].map(|et| orbit_about_primary_au(target, unix_days_at_et(et)));
+            let kernel = [kernel(target, et)?, kernel(target, inward_et)?];
+            Some((target, OrbitJoin::new(analytic, kernel)))
+        })
+        .collect()
 }
 
 /// Whether `et` lies inside the kernel's coverage window. `None` means the
@@ -500,6 +594,13 @@ impl SpiceEphemeris {
         }
 
         let coverage_et = spk_coverage_et(&lock, &planetary_ephemeris.to_string_lossy());
+        let edges = coverage_et.and_then(|(first, last)| {
+            let unix_days_at_et = |et: f64| start_unix_days + (et - base_et) / SECONDS_PER_DAY;
+            Some([
+                kernel_edge(&lock, first, first + SECONDS_PER_DAY, unix_days_at_et)?,
+                kernel_edge(&lock, last, last - SECONDS_PER_DAY, unix_days_at_et)?,
+            ])
+        });
         let coverage_note = match coverage_et {
             Some((first, last)) => {
                 let to_date = |et: f64| {
@@ -526,6 +627,7 @@ impl SpiceEphemeris {
                 lock: Mutex::new(lock),
                 base_et,
                 coverage_et,
+                edges,
             },
             status_line,
             start_utc,
@@ -593,6 +695,7 @@ impl SpiceEphemeris {
                 lock,
                 base_et,
                 coverage_et,
+                ..
             } => {
                 let et = *base_et + elapsed_simulation_days * SECONDS_PER_DAY;
                 let sl = lock.lock().expect("SPICE lock poisoned");
@@ -623,6 +726,7 @@ impl SpiceEphemeris {
                 lock,
                 base_et,
                 coverage_et,
+                ..
             } => {
                 let sl = lock.lock().expect("SPICE lock poisoned");
                 let et = sl.str2et(&spice_utc_timestamp_input(utc_timestamp));
@@ -658,15 +762,54 @@ impl SpiceEphemeris {
     }
 
     /// Non-SPICE position, on absolute dates: Voyager's trajectory, else the
-    /// analytic orbits (`fallback_position_au`).
+    /// analytic orbits (`fallback_position_au`), joined to the kernel's where
+    /// the date is outside its coverage.
     fn analytic_position_au(&self, target: &str, elapsed_simulation_days: f64) -> [f64; 3] {
         let unix_days = self.unix_days_at(elapsed_simulation_days);
         if target == VOYAGER_1_TARGET {
-            voyager_1_position_au(unix_days)
+            return voyager_1_position_au(unix_days);
+        }
+        #[cfg(feature = "spice")]
+        if let Some(edge) = self.nearest_kernel_edge(elapsed_simulation_days) {
+            return position_joined_at(edge, target, unix_days);
+        }
+        fallback_position_au(target, unix_days)
+    }
+
+    /// The edge of the kernel's coverage that `elapsed_simulation_days` lies
+    /// beyond, if any.
+    #[cfg(feature = "spice")]
+    fn nearest_kernel_edge(&self, elapsed_simulation_days: f64) -> Option<&KernelEdge> {
+        let EphemerisState::Spice {
+            base_et,
+            coverage_et: Some((first, last)),
+            edges: Some([start, end]),
+            ..
+        } = &self.state
+        else {
+            return None;
+        };
+        let et = base_et + elapsed_simulation_days * SECONDS_PER_DAY;
+        if et < *first {
+            Some(start)
         } else {
-            fallback_position_au(target, unix_days)
+            (et > *last).then_some(end)
         }
     }
+}
+
+/// `fallback_position_au`, with each orbit joined to the kernel's at `edge`.
+#[cfg(feature = "spice")]
+fn position_joined_at(edge: &KernelEdge, target: &str, unix_days: f64) -> [f64; 3] {
+    let Some((_, join)) = edge.iter().find(|(name, _)| *name == target) else {
+        return fallback_position_au(target, unix_days);
+    };
+    let position = join.apply(orbit_about_primary_au(target, unix_days));
+    if target != "MOON" {
+        return position;
+    }
+    let earth = position_joined_at(edge, MOON_ORBIT.primary, unix_days);
+    std::array::from_fn(|axis| earth[axis] + position[axis])
 }
 
 fn unix_days_of(utc: DateTime<Utc>) -> f64 {
@@ -1012,23 +1155,52 @@ fn fallback_planet_position_au(target: &str, unix_days: f64) -> [f64; 3] {
     heliocentric_orbit(target, unix_days).map_or([0.0, 0.0, 0.0], |orbit| orbit.position_au())
 }
 
+/// Analytic position relative to what the body orbits: Earth for the Moon, the
+/// Sun for the rest.
+#[cfg(feature = "spice")]
+fn orbit_about_primary_au(target: &str, unix_days: f64) -> [f64; 3] {
+    if target == "MOON" {
+        satellite_offset_au(&MOON_ORBIT, unix_days)
+    } else {
+        fallback_planet_position_au(target, unix_days)
+    }
+}
+
+/// Everything but the Sun, the origin, that the planetary kernel covers.
+#[cfg(feature = "spice")]
+const SPICE_TARGETS: [&str; 11] = [
+    "MERCURY BARYCENTER",
+    "VENUS BARYCENTER",
+    "EARTH",
+    "EARTH BARYCENTER",
+    "MOON",
+    "MARS BARYCENTER",
+    "JUPITER BARYCENTER",
+    "SATURN BARYCENTER",
+    "URANUS BARYCENTER",
+    "NEPTUNE BARYCENTER",
+    "PLUTO BARYCENTER",
+];
+
 #[cfg(feature = "spice")]
 fn spice_supports_target(target: &str) -> bool {
-    matches!(
-        target,
-        "SUN"
-            | "MERCURY BARYCENTER"
-            | "VENUS BARYCENTER"
-            | "EARTH"
-            | "EARTH BARYCENTER"
-            | "MOON"
-            | "MARS BARYCENTER"
-            | "JUPITER BARYCENTER"
-            | "SATURN BARYCENTER"
-            | "URANUS BARYCENTER"
-            | "NEPTUNE BARYCENTER"
-            | "PLUTO BARYCENTER"
-    )
+    target == "SUN" || SPICE_TARGETS.contains(&target)
+}
+
+/// SPICE mode on the committed kernels, for tests. CSPICE allows one lock per
+/// process and tests run in parallel, so hold the guard for as long as the
+/// ephemeris: `let (_guard, ephemeris) = ...` drops them in the right order.
+#[cfg(all(test, feature = "spice"))]
+pub fn spice_ephemeris_for_test() -> (std::sync::MutexGuard<'static, ()>, SpiceEphemeris) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // A failed test poisons the mutex; the next one can still run.
+    let guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ephemeris =
+        SpiceEphemeris::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/spice"));
+    assert!(ephemeris.is_spice_enabled(), "{}", ephemeris.status_line());
+    (guard, ephemeris)
 }
 
 #[cfg(test)]
@@ -1392,9 +1564,7 @@ $$EOE
     #[cfg(feature = "spice")]
     #[test]
     fn spice_mode_loads_the_committed_kernels_and_reads_their_coverage() {
-        let spice_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/spice");
-        let ephemeris = SpiceEphemeris::new(&spice_dir);
-        assert!(ephemeris.is_spice_enabled(), "{}", ephemeris.status_line());
+        let (_guard, ephemeris) = spice_ephemeris_for_test();
 
         let unix_days = |y: i32, m: u32, d: u32| {
             let date = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();

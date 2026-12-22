@@ -175,6 +175,53 @@ temperature stayed at 38–39 °C.
   panel, while Solari is on. Earlier Solari figures taken with the offset viewport are
   therefore for an incompletely lit picture.
 
+## Metal: lighting while the camera moves (2026-12-22, fixed)
+
+**Black specks used to appear while the camera orbited.** The floating origin moved
+render space with the camera every frame, but ReSTIR rebuilds last frame's surface in last
+frame's render space (`restir.wesl:load_temporal_reservoir`) and compares it with this
+frame's. Once the camera moved more than 0.3 % of the view depth per frame towards or away
+from a surface's plane, `pixel_dissimilar` rejected the history, and those pixels fell back
+to the unfiltered dropouts seen with ReSTIR off.
+
+Apple M5, 2560×1440 window, portable build, true-scale bodies, simulation paused,
+auto-exposure removed. A scratch copy orbited for 60 frames, stopped, and compared the frames
+after the stop with the settled image of the same pose. Figures are the share of the
+body's pixels at less than half their settled brightness, before the fix.
+
+| View, orbit speed                | Stop frame | +1 frame | +4 frames | Settled noise |
+| -------------------------------- | ---------- | -------- | --------- | ------------- |
+| Earth filling the view, 0.01 rad/frame | 0.57 % | 0.02 % | 0 %       | 0 %           |
+| Earth at jump framing, 0.01 rad/frame  | 0.59 % | 0.05 % | 0 %       | 0 %           |
+| Earth filling the view, 0.002 rad/frame | 0 %   | 0 %      | 0 %       | 0 %           |
+| Voyager close up, 0.01 rad/frame | 1.68 %     | 1.47 %   | 1.17 %    | 1.19 %        |
+
+- **The moving origin is the cause.** The same runs with `RenderOrigin` held still during
+  the motion stayed at the settled noise in every view, and raster frames matched their
+  settled image exactly.
+- The specks gather near the planet's left and right edges, where a sideways orbit moves
+  most directly towards or away from the surface. The remaining noise settles within about
+  8 frames. No lighting trails behind the motion.
+- 0.01 rad/frame is a drag of 2.5 px per frame; the A/D keys turn about twice as fast at
+  60 fps, so ordinary use triggers it.
+- The world cache also stores render-space positions, but nothing here showed it going
+  stale: Voyager, the one view with much bounced light, barely rose above its own noise.
+
+**Fix:** while Solari is on, `camera.rs:held_origin` keeps the render origin at a fixed
+offset from the nearest body, so neither the camera's motion nor the body's own moves the
+surface in render space. It returns to the camera only when that gets more than four times
+its distance to the body (at most 400 units) away, or nearer to another body. One such move
+costs one frame of history. Same procedure, old and new behaviour from one build:
+
+| View (stop frame)                        | Old    | Fixed  | Settled noise |
+| ---------------------------------------- | ------ | ------ | ------------- |
+| Earth filling the view, orbiting         | 0.59 % | 0 %    | 0 %           |
+| The same with the simulation at 1000×    | 0.65 % | 0 %    | 0 %           |
+| Free flight past Earth                   | 0.90 % | 0 %    | 0 %           |
+| Voyager close up, orbiting               | 1.53 % | 1.07 % | 1.1–1.2 %     |
+
+Not tested: Vulkan, and the frame on which the origin moves.
+
 ## Not yet measured
 
 - A view where a planet fills the frame (zoomed in past the jump framing).

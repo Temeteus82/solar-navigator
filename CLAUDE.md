@@ -204,7 +204,7 @@ src/
 
 The `spice` Cargo feature (on by default) gates all CSPICE integration with `#[cfg(feature = "spice")]`. Both code paths must compile and be correct:
 
-- **SPICE mode**: loads NAIF kernels from `assets/spice/`, uses `rust-spice` for accurate ephemerides. Bodies not covered by the loaded kernels fall back: Ceres and Vesta to real Keplerian elements from the JPL Small-Body Database (`ephemeris.rs:CERES_ELEMENTS`/`VESTA_ELEMENTS`, propagated on absolute dates), Charon and the Galilean moons to reconstructed orbits around their primary. `de440s.bsp` covers only 1849-12-26 to 2150-01-22, so `SpiceEphemeris` reads that window with `spkcov` at startup and answers dates outside it from the portable-mode analytic orbits; the date picker is clamped to the window (`types.rs:DatePickerRange`) and the panel says when the running simulation has left it. CSPICE's default error action is ABORT (print a traceback, exit the process), so the lock is switched to RETURN with `quiet()` and every call is followed by `check()` — keep that pairing for any new SPICE call, or a bad input terminates the app.
+- **SPICE mode**: loads NAIF kernels from `assets/spice/`, uses `rust-spice` for accurate ephemerides. Bodies not covered by the loaded kernels fall back: Ceres and Vesta to real Keplerian elements from the JPL Small-Body Database (`ephemeris.rs:CERES_ELEMENTS`/`VESTA_ELEMENTS`, propagated on absolute dates), Charon and the Galilean moons to reconstructed orbits around their primary. `de440s.bsp` covers only 1849-12-26 to 2150-01-22, so `SpiceEphemeris` reads that window with `spkcov` at startup and answers dates outside it from the portable-mode analytic orbits, each turned and scaled about its primary to meet the kernel's at the nearer edge (`ephemeris.rs:OrbitJoin`), so nothing jumps when the clock crosses it; the date picker is clamped to the window (`types.rs:DatePickerRange`) and the panel says when the running simulation has left it. CSPICE's default error action is ABORT (print a traceback, exit the process), so the lock is switched to RETURN with `quiet()` and every call is followed by `check()` — keep that pairing for any new SPICE call, or a bad input terminates the app.
 - **Fallback/portable mode**: every analytic position is on a real date. Planets use JPL's "Approximate Positions of the Planets" mean elements (`ephemeris.rs:planet_mean_elements`, Table 2a/2b, within ~0.3° of Horizons over 1600–2200); Ceres, Vesta and Pluto use JPL Small-Body Database osculating elements (`minor_body_elements`; two-body Pluto drifts to ~2° by 1600/2200); Voyager 1 its fitted line. Moons orbit their primary on circles with arbitrary phase. No Horizons sync runs in this mode, so `reqwest` is a `spice`-only dependency and `ephemeris.rs:HorizonsClient` is an empty stand-in. No native library needed.
 
 `SpiceEphemeris` is stored as `NonSend` (`EphemerisResource`) because the SPICE lock (`Mutex<SpiceLock>`) must not be sent across threads.
@@ -230,9 +230,9 @@ under `assets/models/` instead of a textured sphere; the model is authored in me
 scaled so `physical_radius_km` (its bounding radius) maps to `visual_radius`. Voyager is in
 no loaded kernel, so `ephemeris.rs` places it on a linear escape trajectory fitted to JPL
 Horizons (target `-31`) state vectors, anchored to wall-clock time; the Horizons sync
-corrects the residual. It flies ~170 AU (~42 000 scene units) out — beyond the
-`STARFIELD_RADIUS` sky sphere, which works only because the sky sphere stays at the render
-origin, i.e. on the camera (see *Floating origin* below). Spawning glTF scenes needs Bevy's `reflect_auto_register`
+corrects the residual. It flies ~170 AU (~42 000 scene units) out, and several times that at
+the ends of the date picker's range; `STARFIELD_RADIUS` has to exceed the camera's distance to it, or
+the sky sphere hides it. Spawning glTF scenes needs Bevy's `reflect_auto_register`
 feature (enabled in `Cargo.toml`); without it the scene spawner panics on unregistered
 types.
 
@@ -270,11 +270,19 @@ Rules that follow from it:
   the `Update` schedule in `mod.rs`). That system is NonSend and waits for the main thread,
   so an unordered reader can run first on a worker thread and use last frame's positions —
   at the 100 000× speed cap an atmosphere halo would trail its planet by half a radius.
+- Systems that move the camera go in the camera chain in `mod.rs:add_update_systems`, and
+  anything in `Update` that reads `OrbitCameraState` runs `.after(update_camera_transform)`.
+  A test there fails on any unordered pair sharing the clock, bodies, camera or origin.
 - **The Sun is not at the render origin.** The custom WESL shaders receive its render-space
   position in a `sun_position` uniform (`render.rs:sync_shader_sun_positions`) rather
   than assuming `(0, 0, 0)`.
 - The sky sphere deliberately has no `WorldPosition`: left at the render origin, it is
   always centred on the camera.
+- With `--features raytracing` and Solari on, the origin is *not* the camera's position
+  (`HoldRenderOrigin`, `camera.rs:held_origin`): it keeps a fixed offset from the nearest body,
+  because Solari reuses last frame's samples by render-space position. So never assume the
+  camera is at `(0, 0, 0)` in render space; use its `Transform`, or `view.world_position` in
+  shaders.
 
 ### Horizons sync
 
@@ -340,12 +348,17 @@ body-sized mesh must apply the factor itself. Anything sized off a body's radius
 and zoom floor, the ring umbra) must go through that factor, not read `visual_radius` directly.
 Moon distances are real in both modes; Voyager keeps its display size.
 
-Bevy's world-unit defaults for the sun's shadow cascades and depth bias, SSAO thickness and
-contact shadows are tuned for a ~10-unit view, but views here run from Voyager close-ups
+Bevy's world-unit defaults for the sun's shadow cascades and depth bias, SSAO radius and
+thickness, and contact shadows are tuned for a ~10-unit view, but views here run from Voyager close-ups
 (~0.036 units per metre) to the whole system. `render.rs:scale_view_dependent_effects`
 therefore rescales that whole default set uniformly with the camera's focus distance
 (`camera.rs:view_focus_distance`) every frame — set new effects up the same way rather than
 hard-coding world-unit values.
+
+`render.rs:fit_shadow_cascades` then rebuilds Bevy's cascades for the main camera. Bevy rounds a
+cascade's width up to a whole unit (~600 000 km) and fixes its texel grid to the render origin,
+i.e. to the moving camera; the refit has no minimum width and fixes the grid relative to the Sun.
+It must stay between Bevy's `UpdateDirectionalLightCascades` and `UpdateLightFrusta` sets.
 
 The sky's image-based light is filtered once, not every frame.
 `setup.rs:sync_environment_lighting_from_sky` gives the camera a `GeneratedEnvironmentMapLight`,
@@ -424,11 +437,12 @@ builds (one `failed to create shader module` error in the log). Write
 `PlanetAtmosphereMaterial` (`materials.rs`) uses `assets/shaders/planet_atmosphere.wesl`. It is rendered front-face-culled with additive blending and no depth write, creating a limb-glow halo. The `params` uniform encodes `(density, rim_power, forward_phase_power, brightness)`. Because only back faces are drawn, every visible normal points away from the viewer; the `shell` uniform carries the grazing-ray value the shader needs to fade the glow from the planet's limb out to the shell's edge.
 
 The orbit rings (`render.rs:draw_orbit_paths`) are the ellipses `ephemeris::heliocentric_orbit`
-returns for each body on the current date, so each ring passes through its body; the
+returns for each body on the current date, turned and scaled slightly (`orbit_ring`) to pass through
+the body where it is drawn, since the kernel's position differs from the analytic one; the
 `semi_major_axis_au`/`orbital_period_days` fields in `BODIES` are display facts for the panel
 only and drive no geometry.
 
-`PlanetRingMaterial` (`materials.rs`) uses `assets/shaders/planet_ring.wesl` for Saturn's rings. Its `planet_position` uniform is refreshed every frame by `simulation.rs:sync_ring_material_uniforms` so the shader can cast the planet's cylindrical shadow (umbra) across the ring disc.
+`PlanetRingMaterial` (`materials.rs`) uses `assets/shaders/planet_ring.wesl` for Saturn's rings. Its `planet_position` uniform (render space, like `sun_position`) is refreshed every frame by `simulation.rs:sync_ring_material_uniforms` so the shader can cast the planet's cylindrical shadow (umbra) across the ring disc.
 
 ### CSPICE build wiring
 

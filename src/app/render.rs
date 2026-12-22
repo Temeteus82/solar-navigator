@@ -7,14 +7,18 @@ use super::types::{
     TRAIL_MAX_POINTS, WorldPosition,
 };
 use super::util::{eclipj2000_to_scene, format_simulation_speed};
-use crate::ephemeris::heliocentric_orbit;
+use crate::ephemeris::{OsculatingOrbit, heliocentric_orbit};
 use bevy::camera::Viewport;
-use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
-use bevy::math::DVec3;
+use bevy::light::cascade::Cascade;
+use bevy::light::{
+    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap,
+};
+use bevy::math::proj;
+use bevy::math::{Affine3A, DQuat, DVec3, Vec3A};
 use bevy::pbr::{ContactShadows, ScreenSpaceAmbientOcclusion};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use std::f64::consts::TAU;
+use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
 pub(super) fn apply_lighting_preset(
@@ -100,7 +104,7 @@ fn near_plane_for_focus(focus_distance: f32) -> f32 {
     (focus_distance * NEAR_PLANE_FOCUS_FRACTION).clamp(1e-5, DEFAULT_NEAR_PLANE)
 }
 
-/// Scales the sun's shadow cascades and depth bias, SSAO thickness and
+/// Scales the sun's shadow cascades and depth bias, SSAO radius and thickness, and
 /// contact-shadow ray length with the camera's focus distance, and pulls the
 /// near plane in for close-ups.
 ///
@@ -161,10 +165,15 @@ pub(super) fn scale_view_dependent_effects(
                 perspective.near = near;
             }
         }
-        let thickness = ScreenSpaceAmbientOcclusion::default().constant_object_thickness * scale;
+        let defaults = ScreenSpaceAmbientOcclusion::default();
+        let (radius, thickness) = (
+            defaults.radius * scale,
+            defaults.constant_object_thickness * scale,
+        );
         if let Some(mut ssao) = ssao
-            && ssao.constant_object_thickness != thickness
+            && (ssao.radius != radius || ssao.constant_object_thickness != thickness)
         {
+            ssao.radius = radius;
             ssao.constant_object_thickness = thickness;
         }
         let defaults = ContactShadows::default();
@@ -175,6 +184,71 @@ pub(super) fn scale_view_dependent_effects(
         {
             contact_shadows.thickness = contact_thickness;
             contact_shadows.length = contact_length;
+        }
+    }
+}
+
+/// Refits the main camera's shadow cascades, replacing the ones Bevy has just built.
+///
+/// Bevy rounds each cascade's width up to a whole world unit, about 600 000 km here,
+/// so shadows on a true-scale moon got a few texels. It also snaps the shadow-map
+/// grid to the render origin, which moves with the camera, so shadow edges shimmered.
+/// These cascades have no minimum width, and their grid is fixed relative to the Sun.
+pub(super) fn fit_shadow_cascades(
+    shadow_map: Res<DirectionalLightShadowMap>,
+    render_origin: Res<RenderOrigin>,
+    camera: Single<(Entity, &GlobalTransform, &Projection), With<MainCamera>>,
+    mut lights: Query<(&GlobalTransform, &CascadeShadowConfig, &mut Cascades)>,
+) {
+    let (camera, world_from_camera, projection) = *camera;
+    for (light, config, mut cascades) in &mut lights {
+        let Some(cascades) = cascades.cascades.get_mut(&camera) else {
+            continue;
+        };
+        let world_from_light = light.rotation();
+        let light_from_world = world_from_light.inverse();
+        let light_from_camera = Affine3A::from_quat(light_from_world) * world_from_camera.affine();
+        let origin = light_from_world.as_dquat().normalize() * render_origin.0;
+
+        let mut near = config.minimum_distance;
+        for (cascade, &far) in cascades.iter_mut().zip(&config.bounds) {
+            let corners = projection.get_frustum_corners(-near, -far);
+            near = far * (1.0 - config.overlap_proportion);
+
+            // The slice's longest diagonal, so that turning the camera does not
+            // resize the cascade.
+            let diameter = corners[0]
+                .distance(corners[6])
+                .max(corners[4].distance(corners[6]));
+            let texel_size = diameter / shadow_map.size as f32;
+            let corners = corners.map(|corner| light_from_camera.transform_point3a(corner));
+            let min = corners.into_iter().reduce(Vec3A::min).unwrap_or_default();
+            let max = corners.into_iter().reduce(Vec3A::max).unwrap_or_default();
+
+            // Whole texels from the Sun, in f64, then back to render space.
+            let snap = |centre: f32, origin: f64| {
+                let texel = f64::from(texel_size);
+                (((f64::from(centre) + origin) / texel).round() * texel - origin) as f32
+            };
+            let near_centre = Vec3::new(
+                snap(0.5 * (min.x + max.x), origin.x),
+                snap(0.5 * (min.y + max.y), origin.y),
+                max.z,
+            );
+            let half = 0.5 * diameter;
+            // Near and far are swapped for reverse Z.
+            let clip_from_cascade =
+                proj::orthographic(-half, half, -half, half, max.z - min.z, 0.0);
+            *cascade = Cascade {
+                world_from_cascade: Mat4::from_rotation_translation(
+                    world_from_light,
+                    world_from_light * near_centre,
+                ),
+                clip_from_cascade,
+                clip_from_world: clip_from_cascade
+                    * Mat4::from_rotation_translation(light_from_world, -near_centre),
+                texel_size,
+            };
         }
     }
 }
@@ -225,7 +299,7 @@ pub(super) fn sync_visibility_toggles(
 }
 
 /// Floating origin, final step: turns every `WorldPosition` into a
-/// render-space translation relative to `RenderOrigin` (the camera). The
+/// render-space translation relative to `RenderOrigin` (at or near the camera). The
 /// subtraction happens in f64, so only the small camera-relative offset is
 /// ever rounded to f32 — Voyager's model keeps sub-millimetre vertex
 /// precision ~170 AU out instead of snapping to an ~11 cm grid.
@@ -233,8 +307,8 @@ pub(super) fn sync_visibility_toggles(
 /// Runs in `PostUpdate` ahead of transform propagation, so it sees the final
 /// world positions and origin of the frame whatever order `Update` ran in.
 /// The sky sphere carries no `WorldPosition`: left at the render origin it
-/// stays centred on the camera like a skybox, which also keeps it around
-/// Voyager, far beyond `STARFIELD_RADIUS` from the Sun.
+/// stays centred on the camera like a skybox, wherever the camera goes (to
+/// within `camera::HELD_ORIGIN_MAX_LAG` while the origin is held).
 pub(super) fn apply_render_origin(
     render_origin: Res<RenderOrigin>,
     mut query: Query<(&WorldPosition, &mut Transform)>,
@@ -350,15 +424,39 @@ pub(super) fn draw_body_trails(
 /// stay smooth near perihelion; the cost is one Kepler solve per point.
 const ORBIT_PATH_SEGMENTS: u32 = 192;
 
+/// Points along `orbit`, turned and scaled about the Sun so that the ring passes
+/// through `body`. The ellipse comes from the analytic elements, but the body may
+/// come from the kernel, ~0.3 deg away (Pluto up to ~1 deg): dozens of radii.
+///
+/// The middle point sits on the body, because a chord between two others passes up
+/// to ~1 unit inside Neptune's ellipse. The points crowd towards it: Bevy's line
+/// shader drops a segment that runs behind the camera when less than 0.05 % of it is
+/// in front, as with evenly spaced points (~300 units apart) beside Pluto.
+fn orbit_ring(orbit: &OsculatingOrbit, body: DVec3) -> impl Iterator<Item = DVec3> {
+    let point = |turn: f64| {
+        eclipj2000_to_scene(
+            orbit.position_at_mean_anomaly_au(orbit.mean_anomaly + turn),
+            AU_TO_SCENE_UNITS,
+        )
+    };
+    let start = point(0.0);
+    let rotation = DQuat::from_rotation_arc(start.normalize(), body.normalize());
+    let scale = body.length() / start.length();
+    (0..=ORBIT_PATH_SEGMENTS).map(move |i| {
+        let along = 2.0 * f64::from(i) / f64::from(ORBIT_PATH_SEGMENTS) - 1.0;
+        rotation * point(PI * along * along.abs().powf(1.5)) * scale
+    })
+}
+
 /// Draws each heliocentric body's orbit as the ellipse its own elements
-/// describe on the current date (`ephemeris::heliocentric_orbit`), so the
-/// ring passes through the body: Pluto's 17 deg tilt and 0.25 eccentricity
-/// take it ~10 AU off the flat circle of its semi-major axis. In SPICE mode
-/// the ring is the analytic stand-in, within ~0.3 deg of the kernel.
+/// describe on the current date (`ephemeris::heliocentric_orbit`), fitted to
+/// where the body is drawn: Pluto's 17 deg tilt and 0.25 eccentricity take it
+/// ~10 AU off the flat circle of its semi-major axis.
 pub(super) fn draw_orbit_paths(
     render_settings: Res<RenderSettings>,
     simulation_state: Res<SimulationState>,
     ephemeris: NonSend<EphemerisResource>,
+    body_runtime: Res<BodyRuntime>,
     render_origin: Res<RenderOrigin>,
     mut gizmos: Gizmos,
 ) {
@@ -376,21 +474,10 @@ pub(super) fn draw_orbit_paths(
         let alpha = if is_selected { 0.55 } else { 0.12 };
         let color = Color::srgba(spec.color[0], spec.color[1], spec.color[2], alpha);
         // Feed the ring points straight into the gizmo iterator instead of
-        // collecting into a per-frame Vec for every body. The ring starts at
-        // the body's own mean anomaly, so a vertex sits on the body: a chord
-        // between two others passes up to ~1 unit inside Neptune's ellipse.
+        // collecting into a per-frame Vec for every body.
         gizmos.linestrip(
-            (0..=ORBIT_PATH_SEGMENTS).map(|i| {
-                let mean_anomaly =
-                    orbit.mean_anomaly + f64::from(i) / f64::from(ORBIT_PATH_SEGMENTS) * TAU;
-                render_space(
-                    eclipj2000_to_scene(
-                        orbit.position_at_mean_anomaly_au(mean_anomaly),
-                        AU_TO_SCENE_UNITS,
-                    ),
-                    render_origin.0,
-                )
-            }),
+            orbit_ring(&orbit, body_runtime.positions[index])
+                .map(|point| render_space(point, render_origin.0)),
             color,
         );
     }
@@ -495,6 +582,7 @@ fn frame_pacing(
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::HoldRenderOrigin;
     use super::super::types::drawn_size_factor;
     use super::*;
 
@@ -579,5 +667,234 @@ mod tests {
     #[test]
     fn view_effect_scale_is_proportional_to_focus_distance() {
         assert!((view_effect_scale(0.6) / view_effect_scale(6.0) - 0.1).abs() < 1e-6);
+    }
+
+    /// Light direction for the shadow tests: no axis lines up with the world's.
+    fn slanted_light() -> Transform {
+        Transform::IDENTITY.looking_to(Vec3::new(0.6, -0.1, 0.5), Vec3::Y)
+    }
+
+    /// The real camera, effect-scaling and shadow cascade systems, without a GPU,
+    /// for an orbit camera `distance` from `target`.
+    fn view_app(target: DVec3, distance: f32) -> App {
+        use super::super::camera::update_camera_transform;
+        use bevy::light::cascade::build_directional_light_cascades;
+
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin)
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<RenderOrigin>()
+            .init_resource::<HoldRenderOrigin>()
+            .insert_resource(BodyRuntime {
+                positions: Vec::new(),
+            })
+            .insert_resource(OrbitCameraState {
+                mode: CameraMode::Orbit,
+                yaw: 0.4,
+                pitch: 0.3,
+                distance,
+                min_distance: 0.05,
+                max_distance: super::super::types::MAX_ORBIT_DISTANCE,
+                target,
+                pan_offset: DVec3::ZERO,
+                free_position: DVec3::ZERO,
+                free_yaw: 0.0,
+                free_pitch: 0.0,
+            })
+            .add_systems(
+                Update,
+                (update_camera_transform, scale_view_dependent_effects).chain(),
+            )
+            .add_systems(
+                Last,
+                (build_directional_light_cascades, fit_shadow_cascades).chain(),
+            );
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            MainCamera,
+            Projection::Perspective(PerspectiveProjection {
+                aspect_ratio: 1.3,
+                ..default()
+            }),
+            ScreenSpaceAmbientOcclusion::default(),
+            ContactShadows::default(),
+        ));
+        let solar_key = app.world_mut().spawn(PointLight::default()).id();
+        let sky_fill = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                CascadeShadowConfig::default(),
+                Cascades::default(),
+                slanted_light(),
+            ))
+            .id();
+        app.insert_resource(LightingRig {
+            solar_key,
+            sky_fill,
+        });
+        app
+    }
+
+    /// The sharpest cascade: its texel size, and where `world` falls on it in texels.
+    fn first_cascade(app: &App, world: DVec3) -> (f32, Vec2) {
+        let light = app.world().resource::<LightingRig>().sky_fill;
+        let cascades = app.world().get::<Cascades>(light).unwrap();
+        let cascade = &cascades.cascades.values().next().unwrap()[0];
+        let origin = app.world().resource::<RenderOrigin>().0;
+        let clip = cascade
+            .clip_from_world
+            .project_point3(render_space(world, origin));
+        let map_size = app.world().resource::<DirectionalLightShadowMap>().size as f32;
+        (cascade.texel_size, clip.truncate() * 0.5 * map_size)
+    }
+
+    fn closest_view(body: &super::super::types::BodySpec) -> f32 {
+        body.visual_radius
+            * drawn_size_factor(body, true)
+            * super::super::camera::ORBIT_MIN_RADIUS_MULTIPLE
+    }
+
+    #[test]
+    fn shadow_texels_shrink_with_the_view() {
+        let texel_per_focus = |focus: f32| {
+            let mut app = view_app(DVec3::ZERO, focus);
+            app.update();
+            first_cascade(&app, DVec3::ZERO).0 / focus
+        };
+        let intended =
+            texel_per_focus(DEFAULT_FIRST_CASCADE_FAR_BOUND / FIRST_CASCADE_FOCUS_MULTIPLE);
+        let coarse: Vec<_> = BODIES
+            .iter()
+            .filter_map(|body| {
+                let ratio = texel_per_focus(closest_view(body)) / intended;
+                (ratio > 2.0).then(|| format!("{}: {ratio:.1}x too coarse", body.display_name))
+            })
+            .collect();
+        assert!(coarse.is_empty(), "{coarse:#?}");
+    }
+
+    #[test]
+    fn ssao_radius_scales_with_the_view() {
+        let radius_per_focus = |focus: f32| {
+            let mut app = view_app(DVec3::ZERO, focus);
+            app.update();
+            let mut ssao = app.world_mut().query::<&ScreenSpaceAmbientOcclusion>();
+            ssao.single(app.world()).unwrap().radius / focus
+        };
+        let intended =
+            radius_per_focus(DEFAULT_FIRST_CASCADE_FAR_BOUND / FIRST_CASCADE_FOCUS_MULTIPLE);
+        for focus in [0.0128, 0.128, 1.4, 188.3] {
+            let ratio = radius_per_focus(focus) / intended;
+            assert!(
+                (ratio - 1.0).abs() < 1e-3,
+                "{focus} units away the SSAO radius is {ratio:.3}x the intended size"
+            );
+        }
+    }
+
+    #[test]
+    fn shadow_grid_stays_put_when_the_camera_moves() {
+        // Undoes the floating origin, for the premise check below.
+        fn pin_origin_to_the_sun(
+            mut origin: ResMut<RenderOrigin>,
+            mut cameras: Query<&mut Transform, With<MainCamera>>,
+        ) {
+            for mut transform in &mut cameras {
+                transform.translation += origin.0.as_vec3();
+            }
+            origin.0 = DVec3::ZERO;
+        }
+
+        // How far a fixed point slides across the texel grid, in texels, when
+        // the camera moves sideways by 0.3 of one.
+        let slide = |pinned: bool| {
+            let point = DVec3::new(250.0, 0.0, 0.0);
+            let grid_position = |target: DVec3| {
+                let mut app = view_app(target, 6.0);
+                if pinned {
+                    app.add_systems(
+                        Update,
+                        pin_origin_to_the_sun.after(super::super::camera::update_camera_transform),
+                    );
+                }
+                app.update();
+                first_cascade(&app, point)
+            };
+            let (texel, before) = grid_position(point);
+            let sideways = slanted_light().right().as_dvec3() * f64::from(texel) * 0.3;
+            let (_, after) = grid_position(point + sideways);
+            let moved = after - before;
+            // Whole texels are invisible; only the remainder shimmers.
+            (moved - moved.round()).length()
+        };
+
+        let pinned = slide(true);
+        assert!(
+            pinned < 0.05,
+            "test premise: a fixed origin holds the grid still, slid {pinned:.3}"
+        );
+        let floating = slide(false);
+        assert!(floating < 0.05, "shadows slide {floating:.3} texels");
+    }
+
+    #[test]
+    fn orbit_rings_stay_visible_beside_their_bodies() {
+        // `EPSILON` in bevy_gizmos_render's `lines.wesl`: the share of a segment
+        // that must be in front of the camera for its clipping to work.
+        const BEVY_CLIP_EPSILON: f64 = 4.88e-4;
+
+        for spec in &BODIES {
+            let Some(orbit) = heliocentric_orbit(spec.spice_target, 20_809.0) else {
+                continue;
+            };
+            let body = eclipj2000_to_scene(orbit.position_au(), AU_TO_SCENE_UNITS);
+            let ring: Vec<DVec3> = orbit_ring(&orbit, body).collect();
+            let middle = ring.len() / 2;
+            for next in [middle - 1, middle + 1] {
+                let in_front = f64::from(closest_view(spec)) / ring[middle].distance(ring[next]);
+                assert!(
+                    in_front > 2.0 * BEVY_CLIP_EPSILON,
+                    "{}: only {in_front:.1e} of a segment is in front of the camera",
+                    spec.display_name
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "spice")]
+    #[test]
+    fn orbit_rings_pass_through_the_bodies_in_spice_mode() {
+        let (_guard, ephemeris) = crate::ephemeris::spice_ephemeris_for_test();
+
+        let mut missed = Vec::new();
+        // 1800, 1900, 2026-12-22, 2100 and 2200: both sides of the kernel's edges.
+        for unix_days in [-62_091.0, -25_567.0, 20_809.0, 47_482.0, 84_006.0] {
+            let elapsed = unix_days - ephemeris.unix_days_at(0.0);
+            for spec in &BODIES {
+                let Some(orbit) = heliocentric_orbit(spec.spice_target, unix_days) else {
+                    continue;
+                };
+                let body = eclipj2000_to_scene(
+                    ephemeris.position_au(spec.spice_target, elapsed),
+                    AU_TO_SCENE_UNITS,
+                );
+                let gap = orbit_ring(&orbit, body)
+                    .map(|point| point.distance(body))
+                    .fold(f64::INFINITY, f64::min);
+                let radii = gap / f64::from(spec.visual_radius * drawn_size_factor(spec, true));
+                if radii > 1.0 {
+                    missed.push(format!(
+                        "{} by {radii:.1} radii on unix day {unix_days}",
+                        spec.display_name
+                    ));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "rings miss their bodies: {missed:#?}");
     }
 }
