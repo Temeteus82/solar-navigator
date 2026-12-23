@@ -19,6 +19,9 @@
 //! backdrop makes that conversion return `None`, and
 //! `sync_environment_lighting_from_sky` then silently retries every frame
 //! without ever applying the environment map.
+//!
+//! Earth's static cloud map is skipped too: it is only the fallback until
+//! `clouds.rs` delivers the day's real mask from NASA GIBS.
 
 use ctt::{
     AlphaMode, ColorSpace, Container, ConvertSettings, Format, Image, MipmapFilter, PipelineOutput,
@@ -27,7 +30,7 @@ use ctt::{
 use image::imageops::FilterType;
 use std::{path::Path, time::Instant};
 
-const SKIP: &[&str] = &["milky_way_8k.png"];
+const SKIP: &[&str] = &["milky_way_8k.png", "earth_clouds.png"];
 
 #[cfg(target_os = "macos")]
 const BLOCK_FORMAT: (Format, &str) = (Format::ASTC_4x4_UNORM_BLOCK, "ASTC 4x4");

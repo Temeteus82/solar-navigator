@@ -13,26 +13,28 @@ CONTENTS_DIR="${BUNDLE_ROOT}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 FAST_MODE="${FAST:-0}"
+# Extra Cargo features, e.g. FEATURES=raytracing
+FEATURES="${FEATURES:-}"
 
 printf '\n[1/6] cargo fmt --check\n'
 cargo fmt --check
 
 printf '\n[2/6] cargo check\n'
-cargo check
+cargo check --features "${FEATURES}"
 
 if [[ "${FAST_MODE}" != "1" ]]; then
   printf '\n[3/6] cargo clippy (deny warnings)\n'
-  cargo clippy --all-targets -- -D warnings
+  cargo clippy --all-targets --features "${FEATURES}" -- -D warnings
 
   printf '\n[4/6] cargo test\n'
-  cargo test
+  cargo test --features "${FEATURES}"
 else
   printf '\n[3/6] FAST=1 -> skipping clippy\n'
   printf '\n[4/6] FAST=1 -> skipping tests\n'
 fi
 
 printf '\n[5/6] cargo build --profile dist\n'
-cargo build --profile dist
+cargo build --profile dist --features "${FEATURES}"
 
 if [[ ! -f "${PROJECT_ROOT}/assets/icon/AppIcon.icns" ]]; then
   printf '\nIcon not found, generating icon assets...\n'
