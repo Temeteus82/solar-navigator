@@ -168,6 +168,7 @@ At runtime, assets are resolved in this order:
 ```bash
 # macOS
 ./scripts/package_macos_arm64.sh           # → dist/Solar Navigator.app
+FEATURES=raytracing ./scripts/package_macos_arm64.sh   # with the Solari experiment
 
 # Linux
 ./scripts/package_linux.sh                 # → dist/linux/ (.tar.gz, .deb, .AppImage)
