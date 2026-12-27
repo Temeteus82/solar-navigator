@@ -47,7 +47,7 @@ need **libclang** on every platform — `cspice-sys` generates its FFI bindings 
 
 | Platform | libclang comes from |
 |----------|---------------------|
-| Linux | `clang` (plus the system deps listed in `CLAUDE.md`) |
+| Linux | `clang` (plus the system deps listed in `AGENTS.md`) |
 | macOS | Xcode Command Line Tools — `xcode-select --install` |
 | Windows | `winget install LLVM.LLVM`, or the `VC.Llvm.Clang` VS component |
 

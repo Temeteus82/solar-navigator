@@ -83,7 +83,7 @@ that `EnvironmentMapLight` on ray misses, so it was worth checking both paths.
 ## Vulkan on Linux: Earth view (2026-10-25)
 
 - AMD Radeon RX 6900 XT, RADV (Mesa 26.2.5), CachyOS, `main` at `da73674` (after #105).
-- 1280×720 window, release SPICE build, the 60 fps cap left **on**: CLAUDE.md records an
+- 1280×720 window, release SPICE build, the 60 fps cap left **on**: AGENTS.md records an
   uncapped run hard-freezing this GPU under Windows, and Vulkan's per-pass GPU timings
   give the cost without it.
 - `SOLAR_NAVIGATOR_FOCUS=Earth`, simulation paused, default (non-true-scale) bodies.
@@ -231,4 +231,4 @@ Not tested: Vulkan, and the frame on which the origin moves.
 - Vulkan with the shader clock pinned high (`power_dpm_force_performance_level` =
   `high`, needs root) for full-clock per-pass costs.
 - DX12 on Windows: Solari needs binding arrays, the feature family behind the DX12
-  bindless crash recorded in CLAUDE.md.
+  bindless crash recorded in AGENTS.md.
