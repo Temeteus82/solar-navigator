@@ -16,7 +16,7 @@
 //!   a failure leaves the static `earth_clouds.png` in place until next launch.
 
 use super::materials::CloudMaskMaterial;
-use super::types::{BODIES, CloudKind, CloudLayer, CloudOf, SimulationEpoch};
+use super::types::SimulationEpoch;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
@@ -125,14 +125,7 @@ pub(super) fn apply_daily_clouds(
     task: Option<ResMut<DailyCloudsTask>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<CloudMaskMaterial>>,
-    mut layers: Query<
-        (
-            &CloudOf,
-            &MeshMaterial3d<CloudMaskMaterial>,
-            &mut Visibility,
-        ),
-        With<CloudLayer>,
-    >,
+    mut layers: Query<(&MeshMaterial3d<CloudMaskMaterial>, &mut Visibility)>,
 ) {
     let Some(mut task) = task else {
         return;
@@ -150,11 +143,8 @@ pub(super) fn apply_daily_clouds(
         }
     };
     let texture = images.add(mask_image(&mask));
-    for (cloud, material, mut visibility) in &mut layers {
-        let weather = BODIES[cloud.index]
-            .clouds
-            .is_some_and(|clouds| matches!(clouds.kind, CloudKind::Weather));
-        if let (true, Some(mut material)) = (weather, materials.get_mut(&material.0)) {
+    for (material, mut visibility) in &mut layers {
+        if let Some(mut material) = materials.get_mut(&material.0) {
             material.base.base_color_texture = Some(texture.clone());
             *visibility = Visibility::Inherited;
         }

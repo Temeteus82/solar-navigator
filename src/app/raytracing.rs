@@ -103,7 +103,7 @@ impl Plugin for RaytracingPlugin {
 }
 
 /// `SOLAR_NAVIGATOR_UNCAPPED=1` drops the frame cap and vsync so frame time
-/// shows the real GPU cost. Off by default: see CLAUDE.md on what an uncapped
+/// shows the real GPU cost. Off by default: see AGENTS.md on what an uncapped
 /// frame rate once did to a Windows/AMD machine.
 pub(super) fn uncapped() -> bool {
     std::env::var_os("SOLAR_NAVIGATOR_UNCAPPED").is_some()

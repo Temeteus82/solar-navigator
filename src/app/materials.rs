@@ -156,7 +156,7 @@ impl MaterialExtension for CloudMask {
 #[cfg(test)]
 mod tests {
     use super::super::types::{
-        AU_TO_SCENE_UNITS, BODIES, RingSpec, drawn_size_factor, ring_rotation,
+        AU_TO_SCENE_UNITS, BODIES, RingSpec, drawn_size_factor, pole_rotation,
     };
     use super::super::util::eclipj2000_to_scene;
     use crate::ephemeris::heliocentric_orbit;
@@ -207,8 +207,8 @@ mod tests {
         let radius = f64::from(saturn.visual_radius) * size;
         let orbit = heliocentric_orbit(saturn.spice_target, 20_809.0).unwrap();
         let planet = eclipj2000_to_scene(orbit.position_au(), AU_TO_SCENE_UNITS);
-        let tilt = ring_rotation(saturn).as_dquat();
-        let eye = planet + tilt * DVec3::new(0.0, 1.2, -2.0) * radius;
+        let tilt = pole_rotation(saturn).as_dquat();
+        let eye = planet + tilt * DVec3::new(0.0, 2.0, 1.2) * radius;
 
         let mut worst = 0.0_f64;
         for angle in 0..1_440 {
@@ -217,7 +217,7 @@ mod tests {
                 let across = f64::from(step) / 100.0;
                 let ring_radius =
                     f64::from(inner_radius).lerp(f64::from(outer_radius), across) * size;
-                let point = planet + tilt * DVec3::new(cos, 0.0, sin) * ring_radius;
+                let point = planet + tilt * DVec3::new(cos, sin, 0.0) * ring_radius;
                 // The inputs the shader gets, all relative to the camera.
                 let shaded = shader_shadow(
                     (point - eye).as_vec3(),

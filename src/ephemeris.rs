@@ -5,7 +5,6 @@ use std::f64::consts::TAU;
 use std::path::Path;
 #[cfg(feature = "spice")]
 use std::sync::Mutex;
-use std::time::Duration;
 
 /// Shared with `app::types`, which re-exports both so the app and the
 /// ephemeris can never disagree on them.
@@ -20,13 +19,8 @@ const HORIZONS_API_URL: &str = "https://ssd.jpl.nasa.gov/api/horizons.api";
 #[cfg(feature = "spice")]
 const HORIZONS_CENTER: &str = "'500@10'";
 
-/// HTTP client for the Horizons sync. The sync runs only in SPICE mode, so the
-/// portable build carries no HTTP stack: its stand-in never sends anything.
 #[cfg(feature = "spice")]
-pub type HorizonsClient = reqwest::blocking::Client;
-#[cfg(not(feature = "spice"))]
-#[derive(Clone)]
-pub struct HorizonsClient;
+const HORIZONS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub const VOYAGER_1_TARGET: &str = "VOYAGER 1";
 // Voyager 1 is not in the planetary kernels, so it always flies this linear
@@ -362,15 +356,11 @@ pub fn orbital_position_au(
 /// Newton's-method solve of Kepler's equation `M = E - e·sin(E)`.
 /// Five iterations from `E₀ = M` converge to ~1e-15 rad for every
 /// eccentricity routed through here (Pluto's 0.252 is the highest; the test
-/// covers 0.26). Orbits with `e ≥ 0.8` start from `E₀ = π` instead.
+/// covers 0.26). Near-parabolic orbits (`e ≥ 0.8`) would need another start.
 #[inline]
 fn solve_kepler(mean_anomaly: f64, eccentricity: f64) -> f64 {
     let m = mean_anomaly.rem_euclid(TAU);
-    let mut e_anom = if eccentricity < 0.8 {
-        m
-    } else {
-        std::f64::consts::PI
-    };
+    let mut e_anom = m;
     for _ in 0..5 {
         let f = e_anom - eccentricity * e_anom.sin() - m;
         let f_prime = 1.0 - eccentricity * e_anom.cos();
@@ -586,8 +576,8 @@ impl SpiceEphemeris {
 
         // The SPICE epoch is the same instant as `start_unix_days`, to the
         // millisecond, so kernel and analytic bodies share one clock.
-        let launch = start_utc.format("%Y-%m-%d %H:%M:%S.%3f").to_string();
-        let base_et = lock.str2et(&spice_utc_timestamp_input(&launch));
+        let launch = start_utc.format("%Y-%m-%d %H:%M:%S.%3f UTC").to_string();
+        let base_et = lock.str2et(&launch);
         if let Err(err) = lock.check() {
             lock.kclear();
             return fallback(format!("could not convert the launch time ({err})"));
@@ -715,43 +705,9 @@ impl SpiceEphemeris {
         }
     }
 
-    #[cfg(feature = "spice")]
-    pub fn position_au_at_utc_timestamp(&self, target: &str, utc_timestamp: &str) -> [f64; 3] {
-        if target.eq_ignore_ascii_case("SUN") {
-            return [0.0, 0.0, 0.0];
-        }
-
-        match &self.state {
-            EphemerisState::Spice {
-                lock,
-                base_et,
-                coverage_et,
-                ..
-            } => {
-                let sl = lock.lock().expect("SPICE lock poisoned");
-                let et = sl.str2et(&spice_utc_timestamp_input(utc_timestamp));
-                if let Err(err) = sl.check() {
-                    eprintln!("SPICE could not parse `{utc_timestamp}` ({err}); using day zero");
-                    return self.analytic_position_au(target, 0.0);
-                }
-                let elapsed_simulation_days = (et - *base_et) / SECONDS_PER_DAY;
-
-                if spice_supports_target(target) {
-                    spice_position_au_at_et(&sl, target, et, *coverage_et).unwrap_or_else(|| {
-                        self.analytic_position_au(target, elapsed_simulation_days)
-                    })
-                } else {
-                    self.analytic_position_au(target, elapsed_simulation_days)
-                }
-            }
-            EphemerisState::Fallback => self.analytic_position_au(target, 0.0),
-        }
-    }
-
-    #[cfg(not(feature = "spice"))]
-    pub fn position_au_at_utc_timestamp(&self, target: &str, utc_timestamp: &str) -> [f64; 3] {
-        let _ = utc_timestamp;
-        self.position_au(target, 0.0)
+    /// Simulation time at `utc`, in days from launch.
+    pub fn elapsed_days_at(&self, utc: DateTime<Utc>) -> f64 {
+        unix_days_of(utc) - self.start_unix_days
     }
 
     /// The absolute date, in days since the Unix epoch, that
@@ -880,15 +836,6 @@ fn spk_coverage_et(lock: &SpiceLock, spk: &str) -> Option<(f64, f64)> {
     (first < last).then_some((first, last))
 }
 
-#[cfg(feature = "spice")]
-fn spice_utc_timestamp_input(utc_timestamp: &str) -> String {
-    if utc_timestamp.ends_with('Z') || utc_timestamp.to_ascii_uppercase().contains("UTC") {
-        utc_timestamp.to_string()
-    } else {
-        format!("{utc_timestamp} UTC")
-    }
-}
-
 impl Drop for SpiceEphemeris {
     fn drop(&mut self) {
         #[cfg(feature = "spice")]
@@ -902,13 +849,13 @@ impl Drop for SpiceEphemeris {
     }
 }
 
+/// Horizons `COMMAND` code of a body the sync corrects. The Sun and the
+/// reconstructed satellites are skipped by it (`setup::horizons_sync_skips_target`).
 pub fn horizons_command_for_target(target: &str) -> Option<&'static str> {
     match target {
-        "SUN" => Some("10"),
         "MERCURY BARYCENTER" => Some("1"),
         "VENUS BARYCENTER" => Some("2"),
         "EARTH" => Some("399"),
-        "EARTH BARYCENTER" => Some("3"),
         "MOON" => Some("301"),
         "MARS BARYCENTER" => Some("4"),
         "JUPITER BARYCENTER" => Some("5"),
@@ -918,42 +865,40 @@ pub fn horizons_command_for_target(target: &str) -> Option<&'static str> {
         "CERES" => Some("1;"),
         "VESTA" => Some("4;"),
         "PLUTO BARYCENTER" => Some("9"),
-        "PLUTO" => Some("999"),
-        "CHARON" => Some("901"),
-        "IO" => Some("501"),
-        "EUROPA" => Some("502"),
-        "GANYMEDE" => Some("503"),
-        "CALLISTO" => Some("504"),
         VOYAGER_1_TARGET => Some("-31"),
         _ => None,
     }
 }
 
+/// Heliocentric positions (AU) of Horizons `commands` at `utc_time`, one result
+/// each. The outer error means nothing could be asked: no HTTP client, or the
+/// portable build, which carries no HTTP stack.
 #[cfg(feature = "spice")]
-pub fn build_horizons_client(timeout: Duration) -> Result<HorizonsClient, String> {
-    HorizonsClient::builder()
-        .timeout(timeout)
+pub fn fetch_horizons_positions_au(
+    commands: &[&str],
+    utc_time: &str,
+) -> Result<Vec<Result<[f64; 3], String>>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(HORIZONS_TIMEOUT)
         .build()
-        .map_err(|err| format!("could not build HTTP client: {err}"))
+        .map_err(|err| format!("could not build HTTP client: {err}"))?;
+    Ok(commands
+        .iter()
+        .map(|command| fetch_horizons_position_au(&client, command, utc_time))
+        .collect())
 }
 
 #[cfg(not(feature = "spice"))]
-pub fn build_horizons_client(_timeout: Duration) -> Result<HorizonsClient, String> {
-    Ok(HorizonsClient)
-}
-
-#[cfg(not(feature = "spice"))]
-pub fn fetch_horizons_heliocentric_position_au_with_client(
-    _client: &HorizonsClient,
-    _command: &str,
+pub fn fetch_horizons_positions_au(
+    _commands: &[&str],
     _utc_time: &str,
-) -> Result<[f64; 3], String> {
+) -> Result<Vec<Result<[f64; 3], String>>, String> {
     Err("the portable build has no Horizons sync".to_string())
 }
 
 #[cfg(feature = "spice")]
-pub fn fetch_horizons_heliocentric_position_au_with_client(
-    client: &HorizonsClient,
+fn fetch_horizons_position_au(
+    client: &reqwest::blocking::Client,
     command: &str,
     utc_time: &str,
 ) -> Result<[f64; 3], String> {
@@ -1599,10 +1544,9 @@ $$EOE
 
     #[cfg(not(feature = "spice"))]
     #[test]
-    fn position_au_at_utc_timestamp_matches_day_zero_without_spice() {
-        let ephemeris = SpiceEphemeris::new(std::path::Path::new("."));
-        let at_timestamp = ephemeris.position_au_at_utc_timestamp("EARTH", "2026-04-19 12:00:00");
-        let day_zero = ephemeris.position_au("EARTH", 0.0);
-        assert_eq!(at_timestamp, day_zero);
+    fn elapsed_days_at_counts_from_launch() {
+        let ephemeris = SpiceEphemeris::new(Path::new("/nonexistent"));
+        let later = ephemeris.start_utc() + chrono::Duration::hours(36);
+        assert!((ephemeris.elapsed_days_at(later) - 1.5).abs() < 1e-9);
     }
 }

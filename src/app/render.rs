@@ -1,8 +1,9 @@
+use super::asteroids::AsteroidOrbit;
 use super::camera::view_focus_distance;
 use super::materials::{PlanetAtmosphereMaterial, PlanetRingMaterial};
 use super::types::{
-    AU_TO_SCENE_UNITS, AppStatus, AtmosphereLayer, BODIES, BodyRuntime, BodyTrails, CameraMode,
-    EphemerisResource, LightingRig, MAX_FRAME_RATE, MainCamera, OrbitCameraState, PlanetRing,
+    AU_TO_SCENE_UNITS, AppStatus, BODIES, BodyLayer, BodyRuntime, BodyTrails, CameraMode,
+    EphemerisResource, LayerKind, LightingRig, MAX_FRAME_RATE, MainCamera, OrbitCameraState,
     RenderOrigin, RenderSettings, SIDE_PANEL_WIDTH_PX, SimulationState, StarsBackdrop,
     TRAIL_MAX_POINTS, WorldPosition,
 };
@@ -253,48 +254,31 @@ pub(super) fn fit_shadow_cascades(
     }
 }
 
+/// Shows or hides what the panel's Display toggles cover. Cloud shells have no
+/// toggle, and Earth's stays hidden until it has a map, so they are left alone.
 #[allow(clippy::type_complexity)]
 pub(super) fn sync_visibility_toggles(
-    render_settings: Res<RenderSettings>,
-    mut atmosphere_query: Query<
+    settings: Res<RenderSettings>,
+    mut query: Query<(
         &mut Visibility,
-        (
-            With<AtmosphereLayer>,
-            Without<StarsBackdrop>,
-            Without<PlanetRing>,
-        ),
-    >,
-    mut stars_query: Query<
-        &mut Visibility,
-        (
-            With<StarsBackdrop>,
-            Without<AtmosphereLayer>,
-            Without<PlanetRing>,
-        ),
-    >,
-    mut ring_query: Query<
-        &mut Visibility,
-        (
-            With<PlanetRing>,
-            Without<AtmosphereLayer>,
-            Without<StarsBackdrop>,
-        ),
-    >,
+        AnyOf<(&BodyLayer, &StarsBackdrop, &AsteroidOrbit)>,
+    )>,
 ) {
-    let atmosphere_visibility = visibility_for(render_settings.atmosphere_enabled);
-    let stars_visibility = visibility_for(render_settings.stars_enabled);
-    let ring_visibility = visibility_for(render_settings.rings_enabled);
-
-    // `set_if_neq` writes only on change, so an untouched toggle does not
-    // mark every layer changed each frame.
-    for mut visibility in &mut atmosphere_query {
-        visibility.set_if_neq(atmosphere_visibility);
-    }
-    for mut visibility in &mut stars_query {
-        visibility.set_if_neq(stars_visibility);
-    }
-    for mut visibility in &mut ring_query {
-        visibility.set_if_neq(ring_visibility);
+    for (mut visibility, (layer, stars, _asteroid)) in &mut query {
+        let enabled = match layer.map(|layer| layer.kind) {
+            Some(LayerKind::Atmosphere) => settings.atmosphere_enabled,
+            Some(LayerKind::Rings) => settings.rings_enabled,
+            Some(LayerKind::Clouds) => continue,
+            None if stars.is_some() => settings.stars_enabled,
+            None => settings.asteroids_enabled,
+        };
+        // Writes only on change, so an untouched toggle does not mark every
+        // layer changed each frame.
+        visibility.set_if_neq(if enabled {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 
@@ -353,14 +337,6 @@ pub(super) fn sync_shader_sun_positions(
         if let Some(mut material) = ring_materials.get_mut(id) {
             material.sun_position = sun;
         }
-    }
-}
-
-fn visibility_for(enabled: bool) -> Visibility {
-    if enabled {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
     }
 }
 
@@ -693,8 +669,6 @@ mod tests {
                 yaw: 0.4,
                 pitch: 0.3,
                 distance,
-                min_distance: 0.05,
-                max_distance: super::super::types::MAX_ORBIT_DISTANCE,
                 target,
                 pan_offset: DVec3::ZERO,
                 free_position: DVec3::ZERO,

@@ -1,8 +1,8 @@
 use super::types::{
     BODIES, BodyRuntime, CameraMode, FREE_CAMERA_BOOST_MULTIPLIER, FREE_CAMERA_LOOK_SENSITIVITY,
     FREE_CAMERA_MAX_SPEED, FREE_CAMERA_MIN_SPEED, FREE_CAMERA_SPEED_FACTOR, HoldRenderOrigin,
-    MainCamera, ORBIT_KEY_ROTATE_SPEED, ORBIT_KEY_ZOOM_RATE, OrbitCameraState, RenderOrigin,
-    RenderSettings, SimulationState, drawn_size_factor,
+    MAX_ORBIT_DISTANCE, MainCamera, ORBIT_KEY_ROTATE_SPEED, ORBIT_KEY_ZOOM_RATE, OrbitCameraState,
+    RenderOrigin, RenderSettings, SimulationState, drawn_size_factor,
 };
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -102,9 +102,8 @@ pub(super) fn toggle_camera_mode_impl(
             if let Some(index) = anchor {
                 let target = body_runtime.positions[index];
                 let offset = (orbit_camera.free_position - target).as_vec3();
-                let (min_distance, max_distance) =
-                    orbit_distance_range(orbit_camera, Some(index), true_scale);
-                let distance = offset.length().clamp(min_distance, max_distance);
+                let min_distance = min_orbit_distance(Some(index), true_scale);
+                let distance = offset.length().clamp(min_distance, MAX_ORBIT_DISTANCE);
                 let (yaw, pitch) = look_angles_from_direction(offset.normalize_or_zero());
                 orbit_camera.target = target;
                 orbit_camera.pan_offset = DVec3::ZERO;
@@ -133,8 +132,7 @@ pub(super) fn orbit_camera_input(
     if orbit_camera.mode != CameraMode::Orbit {
         return;
     }
-    let (min_distance, max_distance) = orbit_distance_range(
-        &orbit_camera,
+    let min_distance = min_orbit_distance(
         simulation_state.selected_body_index,
         render_settings.true_scale,
     );
@@ -176,7 +174,7 @@ pub(super) fn orbit_camera_input(
         if keyboard.any_pressed([KeyCode::KeyQ, KeyCode::KeyE]) {
             let zoom_factor = (1.0 + zoom_dir * ORBIT_KEY_ZOOM_RATE * dt).clamp(0.2, 5.0);
             orbit_camera.distance =
-                (orbit_camera.distance * zoom_factor).clamp(min_distance, max_distance);
+                (orbit_camera.distance * zoom_factor).clamp(min_distance, MAX_ORBIT_DISTANCE);
         }
     }
 
@@ -197,12 +195,7 @@ pub(super) fn orbit_camera_input(
     }
 
     if shift_held && mouse_buttons.pressed(MouseButton::Left) && delta.length_squared() > 0.01 {
-        let forward = Vec3::new(
-            orbit_camera.pitch.cos() * orbit_camera.yaw.sin(),
-            orbit_camera.pitch.sin(),
-            orbit_camera.pitch.cos() * orbit_camera.yaw.cos(),
-        )
-        .normalize_or_zero();
+        let forward = direction_from_look_angles(orbit_camera.yaw, orbit_camera.pitch);
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = Vec3::Y;
         let pan_scale = pan_units_per_pixel(orbit_camera.distance);
@@ -224,7 +217,7 @@ pub(super) fn orbit_camera_input(
     if zoom_steps != 0.0 {
         let zoom_factor = (1.0 - zoom_steps * 0.12).clamp(0.2, 5.0);
         orbit_camera.distance =
-            (orbit_camera.distance * zoom_factor).clamp(min_distance, max_distance);
+            (orbit_camera.distance * zoom_factor).clamp(min_distance, MAX_ORBIT_DISTANCE);
     }
 }
 
@@ -409,28 +402,24 @@ fn compute_target_distance_for_body(visual_radius: f32) -> f32 {
 /// body's radius from its centre: just outside the surface, never inside it.
 pub(super) const ORBIT_MIN_RADIUS_MULTIPLE: f32 = 1.2;
 
-/// Zoom limits for an orbit around `target_index` (the selected body, if any).
+/// How close the orbit camera may get with no body selected.
+const UNTETHERED_MIN_ORBIT_DISTANCE: f32 = 0.05;
+
+/// Closest zoom for an orbit around `target_index` (the selected body, if any).
 /// A selected body sets its own floor just outside its drawn surface, so a
 /// true-scale moon (Charon's radius is ~0.001) can be approached as closely as
-/// an enlarged one; `min_distance` applies only with nothing selected.
-fn orbit_distance_range(
-    orbit_camera: &OrbitCameraState,
-    target_index: Option<usize>,
-    true_scale: bool,
-) -> (f32, f32) {
-    let min_distance = target_index.map_or(orbit_camera.min_distance, |i| {
+/// an enlarged one.
+fn min_orbit_distance(target_index: Option<usize>, true_scale: bool) -> f32 {
+    target_index.map_or(UNTETHERED_MIN_ORBIT_DISTANCE, |i| {
         let spec = &BODIES[i];
         spec.visual_radius * drawn_size_factor(spec, true_scale) * ORBIT_MIN_RADIUS_MULTIPLE
-    });
-    (min_distance, orbit_camera.max_distance)
+    })
 }
 
 /// World-space position of the orbit camera from its spherical parameters.
 fn orbit_camera_world_position(orbit_camera: &OrbitCameraState) -> DVec3 {
-    let x = orbit_camera.distance * orbit_camera.pitch.cos() * orbit_camera.yaw.sin();
-    let y = orbit_camera.distance * orbit_camera.pitch.sin();
-    let z = orbit_camera.distance * orbit_camera.pitch.cos() * orbit_camera.yaw.cos();
-    orbit_camera.target + Vec3::new(x, y, z).as_dvec3()
+    let direction = direction_from_look_angles(orbit_camera.yaw, orbit_camera.pitch);
+    orbit_camera.target + (direction * orbit_camera.distance).as_dvec3()
 }
 
 /// Unit look direction from yaw/pitch (matches the orbit camera's angle
@@ -586,12 +575,9 @@ fn orient_camera_toward_direction(orbit_camera: &mut OrbitCameraState, direction
 fn set_orbit_angles(orbit_camera: &mut OrbitCameraState, direction: Vec3) {
     let direction = direction.normalize_or_zero();
     if direction.length_squared() > 0.0 {
-        orbit_camera.yaw = direction.x.atan2(direction.z);
-        orbit_camera.pitch = direction
-            .y
-            .clamp(-1.0, 1.0)
-            .asin()
-            .clamp(MIN_PITCH, MAX_PITCH);
+        let (yaw, pitch) = look_angles_from_direction(direction);
+        orbit_camera.yaw = yaw;
+        orbit_camera.pitch = pitch.clamp(MIN_PITCH, MAX_PITCH);
     }
 }
 
@@ -680,8 +666,6 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             distance: 10.0,
-            min_distance: 1.0,
-            max_distance: 100.0,
             target: DVec3::ZERO,
             pan_offset: DVec3::ZERO,
             free_position: DVec3::ZERO,
@@ -703,8 +687,6 @@ mod tests {
             yaw: 1.0,
             pitch: 0.3,
             distance: 10.0,
-            min_distance: 1.0,
-            max_distance: 100.0,
             target: DVec3::ZERO,
             pan_offset: DVec3::ZERO,
             free_position: DVec3::ZERO,
@@ -769,8 +751,6 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             distance: 10.0,
-            min_distance: 1.0,
-            max_distance: 100.0,
             target: moon_position.as_dvec3(),
             pan_offset: DVec3::ZERO,
             free_position: DVec3::ZERO,
@@ -944,8 +924,6 @@ mod tests {
                 yaw: 0.0,
                 pitch: 0.0,
                 distance: 10.0,
-                min_distance: 0.05,
-                max_distance: 100.0,
                 target: DVec3::ZERO,
                 pan_offset: DVec3::ZERO,
                 free_position: DVec3::ZERO,

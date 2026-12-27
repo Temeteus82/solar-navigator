@@ -1,11 +1,10 @@
-use super::asteroids::AsteroidEntity;
+use super::asteroids::AsteroidOrbit;
 use super::materials::PlanetRingMaterial;
 use super::types::{
-    AU_TO_SCENE_UNITS, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, BodyRuntime, BodySpec,
-    BodyTrails, CameraMode, CloudKind, CloudLayer, CloudOf, DEFAULT_ORBIT_DISTANCE,
-    EphemerisResource, HorizonsSyncState, MAX_SIMULATION_RATE_MULTIPLIER,
-    MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, PlanetRing, RenderOrigin, RenderSettings,
-    RingOf, SECONDS_PER_DAY, SimulationState, SpinModel, WorldPosition, drawn_size_factor,
+    AU_TO_SCENE_UNITS, BODIES, BodyEntity, BodyLayer, BodyRuntime, BodySpec, BodyTrails,
+    CameraMode, CloudKind, DEFAULT_ORBIT_DISTANCE, EphemerisResource, HorizonsSyncState, LayerKind,
+    MAX_SIMULATION_RATE_MULTIPLIER, MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, RenderOrigin,
+    RenderSettings, SECONDS_PER_DAY, SimulationState, SpinModel, WorldPosition, drawn_size_factor,
     pole_rotation,
 };
 use super::util::eclipj2000_to_scene;
@@ -279,34 +278,34 @@ pub(super) fn spin_angle_radians(spin_radians_per_second: f32, simulation_second
     (f64::from(spin_radians_per_second) * simulation_seconds).rem_euclid(TAU) as f32
 }
 
-pub(super) fn sync_atmosphere_positions(
+/// Keeps each atmosphere, cloud shell and ring disc centred on its body.
+pub(super) fn sync_layer_positions(
     body_runtime: Res<BodyRuntime>,
-    mut atmosphere_query: Query<(&AtmosphereOf, &mut WorldPosition), With<AtmosphereLayer>>,
+    mut layers: Query<(&BodyLayer, &mut WorldPosition)>,
 ) {
-    for (atmosphere, mut world_position) in &mut atmosphere_query {
-        if let Some(&position) = body_runtime.positions.get(atmosphere.index) {
+    for (layer, mut world_position) in &mut layers {
+        if let Some(&position) = body_runtime.positions.get(layer.index) {
             world_position.0 = position;
         }
     }
 }
 
-/// Keeps each cloud shell centred on its parent body and turns it: an
+/// Turns each cloud shell: an
 /// `Overcast` deck spins about the pole at its own rate, drifting over the
 /// surface map; a `Weather` map takes the body's rotation, so its clouds stay
 /// over the ground they were seen over.
 pub(super) fn sync_cloud_layers(
     simulation_state: Res<SimulationState>,
-    body_runtime: Res<BodyRuntime>,
-    bodies: Query<(&BodyEntity, &Transform), Without<CloudLayer>>,
-    mut cloud_query: Query<(&CloudOf, &mut Transform, &mut WorldPosition), With<CloudLayer>>,
+    bodies: Query<(&BodyEntity, &Transform), Without<BodyLayer>>,
+    mut layers: Query<(&BodyLayer, &mut Transform)>,
 ) {
     let elapsed_seconds = simulation_state.elapsed_simulation_days * SECONDS_PER_DAY;
 
-    for (cloud, mut transform, mut world_position) in &mut cloud_query {
-        if let Some(&position) = body_runtime.positions.get(cloud.index) {
-            world_position.0 = position;
+    for (layer, mut transform) in &mut layers {
+        if layer.kind != LayerKind::Clouds {
+            continue;
         }
-        let spec = &BODIES[cloud.index];
+        let spec = &BODIES[layer.index];
         let Some(clouds) = spec.clouds else {
             continue;
         };
@@ -316,21 +315,10 @@ pub(super) fn sync_cloud_layers(
                 transform.rotation = pole_rotation(spec) * Quat::from_rotation_z(spin);
             }
             CloudKind::Weather => {
-                if let Some((_, body)) = bodies.iter().find(|(body, _)| body.index == cloud.index) {
+                if let Some((_, body)) = bodies.iter().find(|(body, _)| body.index == layer.index) {
                     transform.rotation = body.rotation;
                 }
             }
-        }
-    }
-}
-
-pub(super) fn sync_ring_positions(
-    body_runtime: Res<BodyRuntime>,
-    mut ring_query: Query<(&RingOf, &mut WorldPosition), With<PlanetRing>>,
-) {
-    for (ring, mut world_position) in &mut ring_query {
-        if let Some(&position) = body_runtime.positions.get(ring.index) {
-            world_position.0 = position;
         }
     }
 }
@@ -342,7 +330,7 @@ pub(super) fn sync_ring_material_uniforms(
     render_origin: Res<RenderOrigin>,
     render_settings: Res<RenderSettings>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
-    ring_query: Query<(&RingOf, &MeshMaterial3d<PlanetRingMaterial>), With<PlanetRing>>,
+    ring_query: Query<(&BodyLayer, &MeshMaterial3d<PlanetRingMaterial>)>,
 ) {
     for (ring, material_handle) in &ring_query {
         let Some(position) = body_runtime.positions.get(ring.index) else {
@@ -372,14 +360,8 @@ pub(super) fn apply_body_scale(
     mut applied_true_scale: Local<bool>,
     simulation_state: Res<SimulationState>,
     mut orbit_camera: ResMut<OrbitCameraState>,
-    mut layers: Query<
-        (
-            &mut Transform,
-            AnyOf<(&BodyEntity, &AtmosphereOf, &CloudOf, &RingOf)>,
-        ),
-        Without<AsteroidEntity>,
-    >,
-    mut asteroids: Query<&mut Transform, With<AsteroidEntity>>,
+    mut layers: Query<(&mut Transform, AnyOf<(&BodyEntity, &BodyLayer)>), Without<AsteroidOrbit>>,
+    mut asteroids: Query<&mut Transform, With<AsteroidOrbit>>,
 ) {
     let true_scale = render_settings.true_scale;
     let previous = *applied_true_scale;
@@ -390,12 +372,8 @@ pub(super) fn apply_body_scale(
     let ratio =
         |spec: &BodySpec| drawn_size_factor(spec, true_scale) / drawn_size_factor(spec, previous);
 
-    for (mut transform, (body, atmosphere, cloud, ring)) in &mut layers {
-        let index = body
-            .map(|b| b.index)
-            .or(atmosphere.map(|a| a.index))
-            .or(cloud.map(|c| c.index))
-            .or(ring.map(|r| r.index));
+    for (mut transform, (body, layer)) in &mut layers {
+        let index = body.map(|b| b.index).or(layer.map(|l| l.index));
         if let Some(index) = index {
             transform.scale *= ratio(&BODIES[index]);
         }
