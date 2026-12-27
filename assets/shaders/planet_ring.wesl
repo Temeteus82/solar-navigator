@@ -33,7 +33,7 @@ fn sigmoid_terminator(x: f32, k: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let render_pos = in.world_position.xyz;
-    // Ring mesh normals point along +Y in local space; the ring is two-sided,
+    // Ring mesh normals point along +Z in local space; the ring is two-sided,
     // so use the absolute dot-product for lighting and pick whichever face
     // is currently pointing toward the sun.
     let raw_normal = safe_normalize(in.world_normal);
@@ -41,10 +41,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let to_sun = safe_normalize(sun_position.xyz - render_pos);
     let to_view = safe_normalize(view.world_position - render_pos);
 
-    // Sample the color/alpha strip radially. ring_mesh emits UV.y = 0 at the
-    // inner edge and 1 at the outer edge; the standard solarsystemscope ring
-    // texture is a 1-D radial strip, so collapse to vec2(uv.y, 0.5).
-    let radial_uv = vec2<f32>(in.uv.y, 0.5);
+    // Sample the color/alpha strip radially. Bevy's annulus mesh has UV.x = 0 at
+    // the inner edge and 1 at the outer edge; the standard solarsystemscope ring
+    // texture is a 1-D radial strip, so collapse to vec2(uv.x, 0.5).
+    let radial_uv = vec2<f32>(in.uv.x, 0.5);
     let tex_sample = textureSample(color_texture, color_sampler, radial_uv);
     let base_color = tex_sample.rgb * tint.rgb;
     let base_alpha = tex_sample.a * tint.a;

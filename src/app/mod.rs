@@ -13,7 +13,7 @@ mod types;
 mod ui;
 mod util;
 
-use crate::ephemeris::{SpiceEphemeris, build_horizons_client};
+use crate::ephemeris::SpiceEphemeris;
 use bevy::light::SimulationLightSystems;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::math::DVec3;
@@ -28,11 +28,10 @@ use chrono::Datelike;
 use materials::{CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial};
 use std::f32::consts::PI;
 use std::sync::Mutex;
-use std::time::Duration;
 use types::{
     AppPaths, AppStatus, BODIES, BodyRuntime, BodyTrails, DatePickerRange, EnvironmentMapFiltered,
-    EphemerisResource, HoldRenderOrigin, HorizonsHttpClient, HorizonsSyncState, OrbitCameraState,
-    RenderOrigin, RenderSettings, SimulationEpoch, SimulationState, TextureStatus,
+    EphemerisResource, HoldRenderOrigin, HorizonsSyncState, OrbitCameraState, RenderOrigin,
+    RenderSettings, SimulationEpoch, SimulationState, TextureStatus,
 };
 
 /// Log file mirroring the terminal output, overwritten on every run. Written to
@@ -75,9 +74,6 @@ pub(crate) fn run() {
     // from the same value, so simulation day 0 means one date everywhere.
     let start_utc = ephemeris.start_utc();
 
-    let horizons_client = build_horizons_client(Duration::from_secs(2));
-    let horizons_client_error = horizons_client.as_ref().err().cloned();
-
     let mut app = App::new();
     app.insert_resource(ClearColor(Color::srgba(0.003, 0.005, 0.02, 1.0)))
         .insert_resource(AppPaths { assets_root })
@@ -107,8 +103,6 @@ pub(crate) fn run() {
             yaw: PI,
             pitch: (55.0 / types::DEFAULT_ORBIT_DISTANCE).asin(),
             distance: types::DEFAULT_ORBIT_DISTANCE,
-            min_distance: 0.05,
-            max_distance: types::MAX_ORBIT_DISTANCE,
             target: DVec3::ZERO,
             pan_offset: DVec3::ZERO,
             free_position: DVec3::ZERO,
@@ -144,13 +138,10 @@ pub(crate) fn run() {
         .add_plugins(EguiPlugin {
             bindless_mode_array_size: None,
         })
-        // These are known before the App exists, but logging only starts with
-        // `LogPlugin`, so report them from the first frame to reach the log file.
-        .add_systems(Startup, move |app_status: Res<AppStatus>| {
+        // Known before the App exists, but logging only starts with `LogPlugin`,
+        // so report it from the first frame to reach the log file.
+        .add_systems(Startup, |app_status: Res<AppStatus>| {
             info!("{}", app_status.status_line);
-            if let Some(err) = &horizons_client_error {
-                warn!("Horizons HTTP client unavailable: {err}");
-            }
         })
         .add_systems(
             Startup,
@@ -198,10 +189,6 @@ pub(crate) fn run() {
     app.add_systems(Startup, clouds::start_daily_clouds)
         .add_systems(Update, clouds::apply_daily_clouds);
 
-    if let Ok(client) = horizons_client {
-        app.insert_resource(HorizonsHttpClient { client });
-    }
-
     // The render world reports when the sky's environment map has been
     // filtered, so the main world can stop Bevy re-filtering it every frame.
     let environment_map_filtered = EnvironmentMapFiltered::default();
@@ -242,9 +229,8 @@ fn add_update_systems(app: &mut App) {
             // speed cap that is half an Earth-halo radius behind.
             (
                 (
-                    simulation::sync_atmosphere_positions,
+                    simulation::sync_layer_positions,
                     simulation::sync_cloud_layers,
-                    simulation::sync_ring_positions,
                     // Reads the clock rather than the positions.
                     asteroids::update_asteroid_positions,
                 ),
@@ -267,7 +253,6 @@ fn add_update_systems(app: &mut App) {
             setup::refresh_texture_status,
             setup::sync_environment_lighting_from_sky,
             setup::freeze_filtered_environment_map,
-            asteroids::sync_asteroid_visibility,
             setup::set_window_icon,
         ),
     )

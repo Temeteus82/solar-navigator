@@ -3,20 +3,16 @@ use super::materials::{
 };
 use super::simulation::position_is_reconstructed;
 use super::types::{
-    AppPaths, AppStatus, AtmosphereLayer, AtmosphereOf, BODIES, BodyEntity, CloudKind, CloudLayer,
-    CloudOf, EnvironmentMapFiltered, EphemerisResource, HorizonsHttpClient, HorizonsSyncResult,
-    HorizonsSyncState, HorizonsSyncTaskInput, HorizonsTargetSample, KM_PER_AU, LightingRig,
-    MainCamera, PlanetRing, PlanetTextureEntry, PlanetTextureRegistry, RingOf, StarsBackdrop,
-    TextureStatus, WorldPosition, model_scale, pole_rotation, ring_rotation,
+    AppPaths, AppStatus, BODIES, BodyEntity, BodyLayer, CloudKind, EnvironmentMapFiltered,
+    EphemerisResource, HorizonsSyncResult, HorizonsSyncState, HorizonsSyncTaskInput,
+    HorizonsTargetSample, KM_PER_AU, LayerKind, LightingRig, MainCamera, PlanetTextureEntry,
+    PlanetTextureRegistry, StarsBackdrop, TextureStatus, WorldPosition, model_scale, pole_rotation,
 };
 use super::util::{
     color_from_rgba, eclipj2000_to_scene, equirectangular_to_cubemap_image, linear_from_rgb,
-    resolve_texture_load_path, ring_mesh, spawn_fallback_starfield, sphere_mesh, white_pixel_image,
+    resolve_texture_load_path, sphere_mesh,
 };
-use crate::ephemeris::{
-    HorizonsClient, fetch_horizons_heliocentric_position_au_with_client,
-    horizons_command_for_target,
-};
+use crate::ephemeris::{fetch_horizons_positions_au, horizons_command_for_target};
 use bevy::camera::CameraOutputMode;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -31,7 +27,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{BlendState, PipelineCache};
 use bevy::tasks::{AsyncComputeTaskPool, futures_lite::future};
 use bevy_egui::PrimaryEguiContext;
-use chrono::Utc;
+use chrono::{SubsecRound, Utc};
 use std::sync::atomic::Ordering;
 
 static ICON_PNG_SMALL: &[u8] = include_bytes!("../../assets/icon/AppIcon.iconset/icon_32x32.png");
@@ -254,8 +250,10 @@ pub(super) fn setup_scene(
                 MeshMaterial3d(atmosphere_material),
                 Transform::default(),
                 WorldPosition::default(),
-                AtmosphereLayer,
-                AtmosphereOf { index },
+                BodyLayer {
+                    index,
+                    kind: LayerKind::Atmosphere,
+                },
                 NotShadowCaster,
             ));
         }
@@ -302,8 +300,10 @@ pub(super) fn setup_scene(
                 // turns it every frame.
                 Transform::from_rotation(pole_rotation(spec)),
                 WorldPosition::default(),
-                CloudLayer,
-                CloudOf { index },
+                BodyLayer {
+                    index,
+                    kind: LayerKind::Clouds,
+                },
                 NotShadowCaster,
             );
             match clouds.kind {
@@ -342,12 +342,16 @@ pub(super) fn setup_scene(
             let ring_texture = match resolve_texture_load_path(&texture_dir, "saturn_ring.png") {
                 Some(relative_path) => asset_server.load::<Image>(relative_path),
                 None => {
-                    // PlanetRingMaterial requires a texture handle; fall back to a
-                    // 1x1 white pixel so the tint colour drives the appearance.
-                    images.add(white_pixel_image())
+                    // PlanetRingMaterial requires a texture handle; fall back to
+                    // Bevy's default 1x1 white image so the tint colour drives the appearance.
+                    images.add(Image::default())
                 }
             };
-            let ring_handle = ring_mesh(&mut meshes, ring.inner_radius, ring.outer_radius, 128);
+            let ring_handle = meshes.add(
+                Annulus::new(ring.inner_radius, ring.outer_radius)
+                    .mesh()
+                    .resolution(128),
+            );
             let ring_material = ring_materials.add(PlanetRingMaterial {
                 tint: Color::srgba(0.83, 0.77, 0.56, 0.92).to_linear(),
                 // x = inner_radius, y = outer_radius, z = planet_radius (umbra),
@@ -371,10 +375,12 @@ pub(super) fn setup_scene(
             commands.spawn((
                 Mesh3d(ring_handle),
                 MeshMaterial3d(ring_material),
-                Transform::from_rotation(ring_rotation(spec)),
+                Transform::from_rotation(pole_rotation(spec)),
                 WorldPosition::default(),
-                PlanetRing,
-                RingOf { index },
+                BodyLayer {
+                    index,
+                    kind: LayerKind::Rings,
+                },
                 NotShadowCaster,
             ));
         }
@@ -383,7 +389,7 @@ pub(super) fn setup_scene(
     commands.insert_resource(texture_registry);
 
     let milky_way_path = texture_dir.join("milky_way_8k.png");
-    let starfield_source_texture = if milky_way_path.is_file() {
+    if milky_way_path.is_file() {
         let sky_texture = asset_server.load("textures/milky_way_8k.png");
         let sky_mesh = sphere_mesh(&mut meshes, super::types::STARFIELD_RADIUS, 96);
         let sky_material = materials.add(StandardMaterial {
@@ -402,27 +408,19 @@ pub(super) fn setup_scene(
             StarsBackdrop,
             NotShadowCaster,
         ));
-        sky_texture
+        commands.insert_resource(SkyEnvironmentState {
+            source_equirect_texture: sky_texture,
+            generated_cubemap: None,
+            applied_to_camera: false,
+        });
     } else {
-        // The fallback is a 2048x1024 procedural star map on the same sky
-        // sphere as the 8K photograph, so a missing backdrop still renders —
-        // just at 1/16th the resolution, which reads as a blurry, wrongly
-        // scaled sky rather than as an error. Say so, or the next person to
-        // rename this file debugs the symptom instead of the cause.
         warn!(
-            "Milky Way backdrop not found at {}; falling back to the low-resolution \
-             procedural starfield. Textures are not stored in git; fetch them with \
+            "Milky Way backdrop not found at {}; the sky stays plain and casts no light. \
+             Textures are not stored in git; fetch them with \
              `scripts/download_textures_solar_system_scope.sh` (or the .ps1 port).",
             milky_way_path.display()
         );
-        spawn_fallback_starfield(&mut commands, &mut meshes, &mut materials, &mut images)
-    };
-
-    commands.insert_resource(SkyEnvironmentState {
-        source_equirect_texture: starfield_source_texture,
-        generated_cubemap: None,
-        applied_to_camera: false,
-    });
+    }
 }
 
 pub(super) fn sync_environment_lighting_from_sky(
@@ -519,24 +517,17 @@ pub(super) fn freeze_filtered_environment_map(
 pub(super) fn start_horizons_sync(
     app_status: Res<AppStatus>,
     ephemeris: NonSend<EphemerisResource>,
-    horizons_http_client: Option<Res<HorizonsHttpClient>>,
     mut horizons_sync: ResMut<HorizonsSyncState>,
 ) {
     *horizons_sync = HorizonsSyncState::new(BODIES.len());
 
-    let _ = queue_horizons_sync_task(
-        &app_status,
-        &ephemeris,
-        horizons_http_client.as_ref().map(|client| &client.client),
-        &mut horizons_sync,
-    );
+    queue_horizons_sync_task(&app_status, &ephemeris, &mut horizons_sync);
 }
 
 pub(super) fn process_horizons_sync_requests(
     time: Res<Time>,
     app_status: Res<AppStatus>,
     ephemeris: NonSend<EphemerisResource>,
-    horizons_http_client: Option<Res<HorizonsHttpClient>>,
     mut horizons_sync: ResMut<HorizonsSyncState>,
 ) {
     if horizons_sync.task.is_some() {
@@ -556,12 +547,7 @@ pub(super) fn process_horizons_sync_requests(
     horizons_sync.retry_requested = false;
     horizons_sync.next_retry_deadline_seconds = None;
 
-    let _ = queue_horizons_sync_task(
-        &app_status,
-        &ephemeris,
-        horizons_http_client.as_ref().map(|client| &client.client),
-        &mut horizons_sync,
-    );
+    queue_horizons_sync_task(&app_status, &ephemeris, &mut horizons_sync);
 }
 
 pub(super) fn poll_horizons_sync_task(
@@ -604,21 +590,17 @@ fn horizons_sync_skips_target(spice_target: &str) -> bool {
 fn queue_horizons_sync_task(
     app_status: &AppStatus,
     ephemeris: &EphemerisResource,
-    horizons_http_client: Option<&HorizonsClient>,
     horizons_sync: &mut HorizonsSyncState,
-) -> bool {
+) {
     if !app_status.spice_enabled {
         horizons_sync.status_line = "Horizons sync disabled: SPICE mode not active".to_string();
-        return false;
+        return;
     }
 
-    let Some(client) = horizons_http_client else {
-        horizons_sync.status_line =
-            "Horizons sync unavailable: could not initialize Horizons HTTP client".to_string();
-        return false;
-    };
-
-    let utc_timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    // Whole seconds, so SPICE is read at exactly the time Horizons is asked for.
+    let now = Utc::now().trunc_subsecs(0);
+    let elapsed_days = ephemeris.ephemeris.elapsed_days_at(now);
+    let utc_timestamp = now.format("%Y-%m-%d %H:%M:%S").to_string();
     let target_count = BODIES
         .iter()
         .filter(|spec| !horizons_sync_skips_target(spec.spice_target))
@@ -642,7 +624,7 @@ fn queue_horizons_sync_task(
 
         let spice_au = ephemeris
             .ephemeris
-            .position_au_at_utc_timestamp(spec.spice_target, &utc_timestamp);
+            .position_au(spec.spice_target, elapsed_days);
         targets.push(HorizonsTargetSample {
             index,
             display_name: spec.display_name,
@@ -665,12 +647,8 @@ fn queue_horizons_sync_task(
         initial_failures,
     };
 
-    let client = client.clone();
     let task_pool = AsyncComputeTaskPool::get();
-    horizons_sync.task =
-        Some(task_pool.spawn(async move { run_horizons_sync_task(client, input) }));
-
-    true
+    horizons_sync.task = Some(task_pool.spawn(async move { run_horizons_sync_task(input) }));
 }
 
 fn apply_horizons_sync_result(
@@ -773,22 +751,22 @@ pub(super) fn refresh_texture_status(
     texture_status.failed = failed;
 }
 
-fn run_horizons_sync_task(
-    client: HorizonsClient,
-    input: HorizonsSyncTaskInput,
-) -> HorizonsSyncResult {
+fn run_horizons_sync_task(input: HorizonsSyncTaskInput) -> HorizonsSyncResult {
     let mut failures = input.initial_failures;
     let mut per_body_au_offset = vec![DVec3::ZERO; BODIES.len()];
     let mut validated_count = 0usize;
     let mut max_delta_km = 0.0_f64;
     let mut max_delta_body = "N/A";
 
-    for target in input.targets {
-        match fetch_horizons_heliocentric_position_au_with_client(
-            &client,
-            target.command,
-            &input.utc_timestamp,
-        ) {
+    let commands: Vec<_> = input.targets.iter().map(|target| target.command).collect();
+    let positions =
+        fetch_horizons_positions_au(&commands, &input.utc_timestamp).unwrap_or_else(|err| {
+            failures.push(err);
+            Vec::new()
+        });
+
+    for (target, position) in input.targets.iter().zip(positions) {
+        match position {
             Ok(horizons_au) => {
                 let dx = horizons_au[0] - target.spice_au[0];
                 let dy = horizons_au[1] - target.spice_au[1];
@@ -901,7 +879,6 @@ fn decode_icon(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn compute_retry_delay_seconds_uses_exponential_backoff_with_cap() {
@@ -987,22 +964,28 @@ mod tests {
     }
 
     #[test]
-    fn run_horizons_sync_task_reports_unavailable_when_no_targets_validate() {
-        let client =
-            crate::ephemeris::build_horizons_client(Duration::from_millis(10)).expect("client");
+    fn every_synced_body_has_a_horizons_command() {
+        for spec in &BODIES {
+            assert!(
+                horizons_sync_skips_target(spec.spice_target)
+                    || horizons_command_for_target(spec.spice_target).is_some(),
+                "{} has no Horizons command",
+                spec.display_name
+            );
+        }
+    }
 
-        let result = run_horizons_sync_task(
-            client,
-            HorizonsSyncTaskInput {
-                utc_timestamp: "2026-04-18 12:00:00".to_string(),
-                target_count: 1,
-                targets: Vec::new(),
-                initial_failures: vec!["Earth: no mapping".to_string()],
-            },
-        );
+    #[test]
+    fn run_horizons_sync_task_reports_unavailable_when_no_targets_validate() {
+        let result = run_horizons_sync_task(HorizonsSyncTaskInput {
+            utc_timestamp: "2026-04-18 12:00:00".to_string(),
+            target_count: 1,
+            targets: Vec::new(),
+            initial_failures: vec!["Earth: no mapping".to_string()],
+        });
 
         assert!(!result.enabled);
         assert!(result.status_line.contains("unavailable"));
-        assert_eq!(result.failures.len(), 1);
+        assert_eq!(result.failures[0], "Earth: no mapping");
     }
 }

@@ -4,7 +4,7 @@
 //! Each asteroid follows a Keplerian ellipse around the Sun (heliocentric,
 //! ecliptic frame). Positions are recomputed every frame from the simulation
 //! time, the same way the named bodies are. To keep render cost bounded we
-//! build a small set of distinct lumpy meshes (`MESH_VARIANT_COUNT`) and a
+//! load a small set of distinct rock meshes (`ASTEROID_MODEL_PATHS`) and a
 //! single shared rocky `StandardMaterial`; Bevy batches identical
 //! `Handle<Mesh>` + `Handle<StandardMaterial>` pairs into instanced draws,
 //! so thousands of entities boil down to a handful of draw calls.
@@ -14,20 +14,18 @@
 
 use super::simulation::spin_angle_radians;
 use super::types::{
-    AU_TO_SCENE_UNITS, AppPaths, RenderSettings, SECONDS_PER_DAY, SimulationState, WorldPosition,
+    AU_TO_SCENE_UNITS, RenderSettings, SECONDS_PER_DAY, SimulationState, WorldPosition,
 };
 use super::util::{eclipj2000_to_scene, random01};
 use crate::ephemeris::orbital_position_au;
-use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec3;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use std::f64::consts::TAU;
 
-/// Asset paths for the four hand-modelled asteroid variants. Resolved
-/// relative to `AppPaths::assets_root`; if any are missing we fall back
-/// to procedurally generated lumpy spheres so the belt still renders.
-const ASTEROID_MODEL_PATHS: [&str; MESH_VARIANT_COUNT] = [
+/// The hand-modelled rocks, relative to the assets root. Each asteroid picks one
+/// and applies a random non-uniform scale and rotation, so four shapes produce
+/// thousands of visually distinct rocks while Bevy batches identical handles.
+const ASTEROID_MODEL_PATHS: [&str; 4] = [
     "models/asteroids/rock_01.glb",
     "models/asteroids/rock_02.glb",
     "models/asteroids/rock_03.glb",
@@ -37,11 +35,6 @@ const ASTEROID_MODEL_PATHS: [&str; MESH_VARIANT_COUNT] = [
 /// Number of asteroids spawned. ~3000 is a good middle ground: dense enough
 /// to read as a belt, light enough to update every frame on the CPU.
 const ASTEROID_COUNT: usize = 3_000;
-
-/// Distinct base meshes. Each asteroid picks one and applies a random
-/// non-uniform scale and rotation, so 4 shapes produce thousands of
-/// visually distinct rocks while letting Bevy batch identical handles.
-const MESH_VARIANT_COUNT: usize = 4;
 
 /// Inner / outer edges of the main belt in AU. Loosely matches the real
 /// 2.06–3.27 AU extent.
@@ -64,10 +57,9 @@ const BASE_VISUAL_RADIUS: f32 = 0.012;
 /// to reshuffle the belt without altering element ranges.
 const SEED: u64 = 0xA57E_0A1D_BE17_5EED;
 
-/// Orbital elements + per-asterod render parameters. Stored in a single
-/// `Vec` indexed by `AsteroidEntity::index` so the per-frame update can
-/// iterate without repeated component lookups.
-#[derive(Clone, Copy)]
+/// Orbital elements and spin of one asteroid, on its entity. Also what marks an
+/// entity as part of the belt.
+#[derive(Component, Clone, Copy)]
 pub(super) struct AsteroidOrbit {
     /// Semi-major axis (AU).
     pub(super) a: f64,
@@ -91,45 +83,16 @@ pub(super) struct AsteroidOrbit {
     pub(super) initial_rotation: Quat,
 }
 
-#[derive(Resource)]
-pub(super) struct AsteroidBelt {
-    pub(super) orbits: Vec<AsteroidOrbit>,
-}
-
-#[derive(Component)]
-pub(super) struct AsteroidEntity {
-    pub(super) index: u32,
-}
-
 /// Spawn the entire belt at startup. Runs after `setup_scene` so the
 /// shared starfield/lighting infrastructure is already up.
 pub(super) fn spawn_asteroid_belt(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     asset_server: Res<AssetServer>,
-    app_paths: Res<AppPaths>,
 ) {
-    // Prefer the hand-modelled glTF rocks if they're on disk; fall back to
-    // a procedural lumpy sphere per variant otherwise. The check is on
-    // disk presence (not asset-load result) because Bevy's asset loader
-    // is async and we need the handles synchronously here. Identical
-    // mesh handles batch into instanced draws either way.
-    let mesh_handles: Vec<Handle<Mesh>> = (0..MESH_VARIANT_COUNT)
-        .map(|variant| {
-            let relative = ASTEROID_MODEL_PATHS[variant];
-            let on_disk = app_paths.assets_root.join(relative);
-            if on_disk.is_file() {
-                // glTF primitive sub-asset path. Blender exports a single
-                // primitive per mesh, so `Mesh0/Primitive0` is the rock.
-                let label = format!("{relative}#Mesh0/Primitive0");
-                asset_server.load(&label)
-            } else {
-                warn!("asteroid model {relative} missing — falling back to procedural mesh");
-                meshes.add(build_lumpy_asteroid_mesh(variant as u64))
-            }
-        })
-        .collect();
+    // Blender exports a single primitive per mesh, so `Mesh0/Primitive0` is the rock.
+    let mesh_handles = ASTEROID_MODEL_PATHS
+        .map(|path| asset_server.load::<Mesh>(format!("{path}#Mesh0/Primitive0")));
 
     // Single shared material — keeps draws batched. A muted carbonaceous
     // grey covers most C-type asteroids; individual variation comes from
@@ -143,9 +106,8 @@ pub(super) fn spawn_asteroid_belt(
     });
 
     let mut rng_state = SEED;
-    let mut orbits = Vec::with_capacity(ASTEROID_COUNT);
 
-    for index in 0..ASTEROID_COUNT {
+    for _ in 0..ASTEROID_COUNT {
         // --- orbital elements -------------------------------------------------
         // Power-law-ish radial distribution biased slightly toward the
         // inner belt, where real density peaks.
@@ -176,8 +138,9 @@ pub(super) fn spawn_asteroid_belt(
         // --- render params ----------------------------------------------------
         // Pick one of the base meshes; non-uniform scale + tilt produce
         // unique-looking rocks from a handful of templates.
-        let variant = (random01(&mut rng_state) * MESH_VARIANT_COUNT as f32).floor() as usize
-            % MESH_VARIANT_COUNT;
+        let variant = (random01(&mut rng_state) * ASTEROID_MODEL_PATHS.len() as f32).floor()
+            as usize
+            % ASTEROID_MODEL_PATHS.len();
         let size_jitter = 0.5 + random01(&mut rng_state) * 1.8; // 0.5×–2.3×
         let scale_x = BASE_VISUAL_RADIUS * size_jitter * (0.75 + random01(&mut rng_state) * 0.5);
         let scale_y = BASE_VISUAL_RADIUS * size_jitter * (0.75 + random01(&mut rng_state) * 0.5);
@@ -190,18 +153,6 @@ pub(super) fn spawn_asteroid_belt(
             random01(&mut rng_state) * std::f32::consts::TAU,
         );
 
-        orbits.push(AsteroidOrbit {
-            a,
-            e,
-            i,
-            raan,
-            arg_peri,
-            mean_anomaly_at_epoch,
-            mean_motion,
-            spin,
-            initial_rotation,
-        });
-
         commands.spawn((
             Mesh3d(mesh_handles[variant].clone()),
             MeshMaterial3d(asteroid_material.clone()),
@@ -211,13 +162,19 @@ pub(super) fn spawn_asteroid_belt(
                 ..default()
             },
             WorldPosition::default(), // overwritten on first frame
-            AsteroidEntity {
-                index: index as u32,
+            AsteroidOrbit {
+                a,
+                e,
+                i,
+                raan,
+                arg_peri,
+                mean_anomaly_at_epoch,
+                mean_motion,
+                spin,
+                initial_rotation,
             },
         ));
     }
-
-    commands.insert_resource(AsteroidBelt { orbits });
 }
 
 /// Per-frame: re-evaluate every asteroid's heliocentric position and spin
@@ -225,21 +182,16 @@ pub(super) fn spawn_asteroid_belt(
 /// pure function of the simulation clock like the named bodies.
 pub(super) fn update_asteroid_positions(
     simulation_state: Res<SimulationState>,
-    belt: Option<Res<AsteroidBelt>>,
     render_settings: Res<RenderSettings>,
-    mut query: Query<(&AsteroidEntity, &mut Transform, &mut WorldPosition)>,
+    mut query: Query<(&AsteroidOrbit, &mut Transform, &mut WorldPosition)>,
 ) {
-    let Some(belt) = belt else {
-        return;
-    };
     if !render_settings.asteroids_enabled {
         return;
     }
 
     let elapsed_seconds = simulation_state.elapsed_simulation_days * SECONDS_PER_DAY;
 
-    for (entity, mut transform, mut world_position) in &mut query {
-        let orbit = &belt.orbits[entity.index as usize];
+    for (orbit, mut transform, mut world_position) in &mut query {
         let position_au = kepler_position(orbit, elapsed_seconds);
         world_position.0 = eclipj2000_to_scene(
             [position_au.x, position_au.y, position_au.z],
@@ -247,24 +199,6 @@ pub(super) fn update_asteroid_positions(
         );
         transform.rotation = orbit.initial_rotation
             * Quat::from_rotation_y(spin_angle_radians(orbit.spin, elapsed_seconds));
-    }
-}
-
-/// Toggle visibility on/off when the user flips `asteroids_enabled`.
-/// Cheaper than despawning the swarm.
-pub(super) fn sync_asteroid_visibility(
-    render_settings: Res<RenderSettings>,
-    mut query: Query<&mut Visibility, With<AsteroidEntity>>,
-) {
-    let target = if render_settings.asteroids_enabled {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
-    for mut visibility in &mut query {
-        if *visibility != target {
-            *visibility = target;
-        }
     }
 }
 
@@ -285,85 +219,6 @@ fn kepler_position(orbit: &AsteroidOrbit, t_seconds: f64) -> DVec3 {
     ))
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Procedural mesh
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Build a unit-radius UV sphere and displace each vertex along its
-/// normal by a sum of three low-frequency sinusoids. The result has a
-/// chunky, irregular silhouette suitable for an asteroid. `seed` shifts
-/// the noise so each variant looks different.
-fn build_lumpy_asteroid_mesh(seed: u64) -> Mesh {
-    const H_SEGMENTS: u32 = 18;
-    const V_SEGMENTS: u32 = 12;
-
-    let h = H_SEGMENTS as usize;
-    let v = V_SEGMENTS as usize;
-
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity((h + 1) * (v + 1));
-    let mut normals: Vec<[f32; 3]> = Vec::with_capacity((h + 1) * (v + 1));
-    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity((h + 1) * (v + 1));
-    let mut indices: Vec<u32> = Vec::with_capacity(h * v * 6);
-
-    // Three deterministic frequency/direction triples, perturbed by seed.
-    let s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) as f32 * 1e-9;
-    let phases = [
-        Vec3::new(s.sin(), (s + 1.3).cos(), (s + 2.7).sin()) * 1.7,
-        Vec3::new((s + 0.9).cos(), (s + 2.1).sin(), (s + 0.4).cos()) * 3.1,
-        Vec3::new((s + 1.7).sin(), (s + 0.6).cos(), (s + 3.3).sin()) * 5.4,
-    ];
-    let amplitudes = [0.22, 0.10, 0.05];
-
-    for j in 0..=v {
-        let phi = std::f32::consts::PI * j as f32 / v as f32;
-        let (sin_phi, cos_phi) = phi.sin_cos();
-        for i in 0..=h {
-            let theta = std::f32::consts::TAU * i as f32 / h as f32;
-            let (sin_t, cos_t) = theta.sin_cos();
-
-            let dir = Vec3::new(sin_phi * cos_t, cos_phi, sin_phi * sin_t);
-
-            let mut displacement = 0.0_f32;
-            for (phase, amp) in phases.iter().zip(amplitudes.iter()) {
-                displacement +=
-                    amp * ((dir.x * phase.x + dir.y * phase.y + dir.z * phase.z) * 1.5).sin();
-            }
-            let radius = (1.0 + displacement).max(0.55);
-
-            let pos = dir * radius;
-            positions.push([pos.x, pos.y, pos.z]);
-            // Approximate normal: use the unperturbed direction. Lighting
-            // is forgiving on rocks at this scale; recomputing analytical
-            // normals would cost more than it adds visually.
-            normals.push([dir.x, dir.y, dir.z]);
-            uvs.push([i as f32 / h as f32, j as f32 / v as f32]);
-        }
-    }
-
-    let stride = (h + 1) as u32;
-    for j in 0..v as u32 {
-        for i in 0..h as u32 {
-            let i0 = j * stride + i;
-            let i1 = i0 + 1;
-            let i2 = i0 + stride;
-            let i3 = i2 + 1;
-            indices.extend_from_slice(&[i0, i2, i1, i1, i2, i3]);
-        }
-    }
-
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(indices));
-    // Recompute true normals so lighting reads the lumps. This is O(verts)
-    // and only runs once per variant at startup, so it's cheap.
-    mesh.compute_smooth_normals();
-    mesh
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,23 +244,5 @@ mod tests {
             assert!((r - 2.7).abs() < 1e-9, "r={r} drifted from 2.7 AU");
             assert!(p.z.abs() < 1e-9, "circular ecliptic orbit should have z≈0");
         }
-    }
-
-    #[test]
-    fn lumpy_mesh_has_expected_attributes() {
-        let mesh = build_lumpy_asteroid_mesh(0);
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_some());
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
-        assert!(mesh.indices().is_some());
-    }
-
-    #[test]
-    fn distinct_seeds_produce_distinct_meshes() {
-        let a = build_lumpy_asteroid_mesh(0);
-        let b = build_lumpy_asteroid_mesh(1);
-        let pa = a.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
-        let pb = b.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
-        // Different displacement → different vertex positions somewhere.
-        assert_ne!(format!("{pa:?}"), format!("{pb:?}"));
     }
 }

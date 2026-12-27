@@ -14,13 +14,10 @@ jobs:
         include:
           - os: macos-latest
             feature_flags: ""
-            run_tests: "true"
           - os: ubuntu-latest
             feature_flags: "--no-default-features"
-            run_tests: "true"
           - os: windows-latest
             feature_flags: "--no-default-features"
-            run_tests: "true"
 
     runs-on: ${{ matrix.os }}
 
@@ -64,9 +61,6 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: cargo fmt --check
 
-      - name: cargo check
-        run: cargo check --locked --all-targets ${{ matrix.feature_flags }}
-
       - name: cargo clippy
         run: cargo clippy --locked --all-targets ${{ matrix.feature_flags }} -- -D warnings
 
@@ -76,7 +70,6 @@ jobs:
         run: cargo clippy --locked --example compress_textures --no-default-features --features compress_textures -- -D warnings
 
       - name: cargo test
-        if: matrix.run_tests == 'true'
         run: cargo test --locked --all-targets ${{ matrix.feature_flags }}
 
   spice-native:
@@ -129,9 +122,6 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: .\scripts\setup_cspice_windows_x86_64.ps1
-
-      - name: cargo check (SPICE)
-        run: cargo check --locked --all-targets --no-default-features --features spice
 
       - name: cargo clippy (SPICE)
         run: cargo clippy --locked --all-targets --no-default-features --features spice -- -D warnings
@@ -247,12 +237,6 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           source "$HOME/.cargo/env"
           rustup component add clippy
-
-      - name: cargo check (portable)
-        shell: bash
-        run: |
-          source "$HOME/.cargo/env"
-          cargo check --locked --all-targets --no-default-features
 
       - name: cargo clippy (portable)
         shell: bash

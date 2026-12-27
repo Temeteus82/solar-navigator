@@ -1,5 +1,5 @@
 use super::util::eclipj2000_to_scene;
-use crate::ephemeris::{HorizonsClient, SpiceEphemeris};
+use crate::ephemeris::SpiceEphemeris;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::tasks::Task;
@@ -26,7 +26,6 @@ pub(super) const SIDE_PANEL_WIDTH_PX: f32 = 300.0;
 pub(super) const DEFAULT_ORBIT_DISTANCE: f32 = 188.3;
 /// Farthest the orbit camera zooms out from its target.
 pub(super) const MAX_ORBIT_DISTANCE: f32 = 30_000.0;
-pub(super) const STARFIELD_COUNT: usize = 900;
 /// Radius of the sky sphere, which hides anything farther from the camera. It is
 /// centred on the camera, so its size doesn't show; it only has to exceed every
 /// distance in the scene. Voyager reaches ~340 000 units from the Sun at the
@@ -277,11 +276,6 @@ impl HorizonsSyncState {
     }
 }
 
-#[derive(Resource, Clone)]
-pub(super) struct HorizonsHttpClient {
-    pub(super) client: HorizonsClient,
-}
-
 #[derive(Resource, Default)]
 pub(super) struct PlanetTextureRegistry {
     pub(super) entries: Vec<PlanetTextureEntry>,
@@ -493,8 +487,6 @@ pub(super) struct OrbitCameraState {
     pub(super) yaw: f32,
     pub(super) pitch: f32,
     pub(super) distance: f32,
-    pub(super) min_distance: f32,
-    pub(super) max_distance: f32,
     pub(super) target: DVec3,
     /// Where the user has panned the orbit pivot away from the tracked body,
     /// in world axes. `track_selected_body` follows the body plus this, so a
@@ -516,30 +508,20 @@ pub(super) struct BodyEntity {
     pub(super) index: usize,
 }
 
-#[derive(Component)]
-pub(super) struct AtmosphereLayer;
-
-#[derive(Component)]
-pub(super) struct AtmosphereOf {
-    pub(super) index: usize,
+/// What a `BodyLayer` draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayerKind {
+    Atmosphere,
+    /// The translucent shell just above the surface (Venus, Earth).
+    Clouds,
+    Rings,
 }
 
-/// Marks the translucent cloud shell rendered just above a body's surface
-/// (Venus, Earth). Linked to its parent body by `CloudOf`.
+/// An extra mesh that follows the body `BODIES[index]`.
 #[derive(Component)]
-pub(super) struct CloudLayer;
-
-#[derive(Component)]
-pub(super) struct CloudOf {
+pub(super) struct BodyLayer {
     pub(super) index: usize,
-}
-
-#[derive(Component)]
-pub(super) struct PlanetRing;
-
-#[derive(Component)]
-pub(super) struct RingOf {
-    pub(super) index: usize,
+    pub(super) kind: LayerKind,
 }
 
 #[derive(Component)]
@@ -552,12 +534,38 @@ pub(super) struct StarsBackdrop;
 #[derive(Resource, Clone, Default)]
 pub(super) struct EnvironmentMapFiltered(pub(super) Arc<AtomicBool>);
 
-#[derive(Clone, Copy)]
-pub(super) struct StarPoint {
-    pub(super) position: Vec3,
-    pub(super) color: [f32; 4],
-    pub(super) size: f32,
-}
+/// What most `BODIES` entries share. The fields every body must set for itself are
+/// blank here; `every_body_sets_its_own_facts` fails if one is left out.
+const DEFAULT_BODY: BodySpec = BodySpec {
+    display_name: "",
+    kind: BodyKind::Planet,
+    spice_target: "",
+    visual_radius: 0.0,
+    color: [0.0; 4],
+    texture_file: "",
+    clouds: None,
+    model_file: None,
+    spin: SpinModel::Iau {
+        w0_deg: 0.0,
+        deg_per_day: 0.0,
+    },
+    mesh_subdivisions: 0,
+    metallic: 0.0,
+    roughness: 0.0,
+    emissive: [0.0; 3],
+    atmosphere_scale: 0.0,
+    atmosphere_emissive: [0.0; 4],
+    physical_radius_km: 0.0,
+    mass_kg: 0.0,
+    orbital_period_days: None,
+    semi_major_axis_au: None,
+    rings: None,
+    pole_ra_dec_deg: [0.0; 2],
+    map: MapLayout {
+        centre_longitude_deg: 0.0,
+        south_up: false,
+    },
+};
 
 pub(super) const BODIES: [BodySpec; 19] = [
     BodySpec {
@@ -567,8 +575,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 3.8,
         color: [1.0, 0.9, 0.55, 1.0],
         texture_file: "sun.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 84.176,
             deg_per_day: 14.1844,
@@ -581,14 +587,8 @@ pub(super) const BODIES: [BodySpec; 19] = [
         atmosphere_emissive: [0.95, 0.66, 0.24, 0.12],
         physical_radius_km: 695_700.0,
         mass_kg: 1.989e30,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [286.13, 63.87],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Mercury",
@@ -597,8 +597,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.06,
         color: [0.65, 0.62, 0.59, 1.0],
         texture_file: "mercury.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 329.5988,
             deg_per_day: 6.1385108,
@@ -606,19 +604,12 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 56,
         metallic: 0.03,
         roughness: 0.86,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 2_439.7,
         mass_kg: 3.3011e23,
         orbital_period_days: Some(87.969),
         semi_major_axis_au: Some(0.387),
-        rings: None,
         pole_ra_dec_deg: [281.0103, 61.4155],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Venus",
@@ -636,7 +627,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
                 radians_per_second: sidereal_spin_radians_per_second(-4.2),
             },
         }),
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 160.20,
             deg_per_day: -1.4813688,
@@ -644,19 +634,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 60,
         metallic: 0.02,
         roughness: 0.74,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.05,
         atmosphere_emissive: [0.8, 0.72, 0.52, 0.08],
         physical_radius_km: 6_051.8,
         mass_kg: 4.8675e24,
         orbital_period_days: Some(224.701),
         semi_major_axis_au: Some(0.723),
-        rings: None,
         pole_ra_dec_deg: [272.76, 67.16],
         map: MapLayout {
             centre_longitude_deg: 0.0,
             south_up: true,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Earth",
@@ -675,24 +664,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
             shell_scale: 1.002,
             kind: CloudKind::Weather,
         }),
-        model_file: None,
         spin: SpinModel::EarthRotationAngle,
         mesh_subdivisions: 64,
         metallic: 0.05,
         roughness: 0.52,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.03,
         atmosphere_emissive: [0.32, 0.58, 1.0, 0.09],
         physical_radius_km: 6_371.0,
         mass_kg: 5.972e24,
         orbital_period_days: Some(365.256),
         semi_major_axis_au: Some(1.0),
-        rings: None,
         pole_ra_dec_deg: [0.0, 90.0],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Moon",
@@ -702,25 +685,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.044,
         color: [0.84, 0.84, 0.8, 1.0],
         texture_file: "moon.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("EARTH"),
         mesh_subdivisions: 48,
         metallic: 0.01,
         roughness: 0.89,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 1_737.4,
         mass_kg: 7.342e22,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [269.9949, 66.5392],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Mars",
@@ -729,8 +701,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.085,
         color: [0.8, 0.35, 0.2, 1.0],
         texture_file: "mars.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 176.630,
             deg_per_day: 350.891982443297,
@@ -738,21 +708,16 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 56,
         metallic: 0.02,
         roughness: 0.7,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.02,
         atmosphere_emissive: [0.8, 0.35, 0.18, 0.06],
         physical_radius_km: 3_389.5,
         mass_kg: 6.4171e23,
         orbital_period_days: Some(686.98),
         semi_major_axis_au: Some(1.524),
-        rings: None,
         // The kernel's Mars model has terms of up to 1.6° that change over
         // centuries; these constants fold in their present values.
         pole_ra_dec_deg: [317.681, 52.887],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Ceres",
@@ -761,8 +726,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.04,
         color: [0.74, 0.74, 0.72, 1.0],
         texture_file: "ceres.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 170.650,
             deg_per_day: 952.1532,
@@ -770,19 +733,16 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 40,
         metallic: 0.01,
         roughness: 0.9,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 469.7,
         mass_kg: 9.393e20,
         orbital_period_days: Some(1680.0),
         semi_major_axis_au: Some(2.767),
-        rings: None,
         pole_ra_dec_deg: [291.418, 66.764],
         map: MapLayout {
             centre_longitude_deg: 180.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Vesta",
@@ -791,8 +751,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.03,
         color: [0.7, 0.66, 0.62, 1.0],
         texture_file: "vesta.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 285.39,
             deg_per_day: 1617.3329428,
@@ -800,14 +758,10 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 40,
         metallic: 0.01,
         roughness: 0.9,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 262.7,
         mass_kg: 2.59076e20,
         orbital_period_days: Some(1325.0),
         semi_major_axis_au: Some(2.361),
-        rings: None,
         pole_ra_dec_deg: [309.031, 42.235],
         map: MapLayout {
             // DLR centres the map on 180° of Dawn's "Claudia" longitudes; the IAU
@@ -815,6 +769,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
             centre_longitude_deg: 330.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Jupiter",
@@ -825,8 +780,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.55,
         color: [0.82, 0.66, 0.42, 1.0],
         texture_file: "jupiter.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 284.95,
             deg_per_day: 870.536,
@@ -834,19 +787,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 72,
         metallic: 0.0,
         roughness: 0.6,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.01,
         atmosphere_emissive: [0.8, 0.68, 0.42, 0.04],
         physical_radius_km: 69_911.0,
         mass_kg: 1.898e27,
         orbital_period_days: Some(4332.589),
         semi_major_axis_au: Some(5.204),
-        rings: None,
         pole_ra_dec_deg: [268.056595, 64.495303],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Io",
@@ -856,25 +804,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.046,
         color: [0.88, 0.65, 0.28, 1.0],
         texture_file: "io.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 48,
         metallic: 0.01,
         roughness: 0.85,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 1_821.6,
         mass_kg: 8.932e22,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [268.05, 64.5],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Europa",
@@ -884,25 +821,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.039,
         color: [0.94, 0.91, 0.84, 1.0],
         texture_file: "europa.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 44,
         metallic: 0.02,
         roughness: 0.55,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 1_560.8,
         mass_kg: 4.7998e22,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [268.08, 64.51],
         map: MapLayout {
             centre_longitude_deg: 180.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Ganymede",
@@ -912,25 +842,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.066,
         color: [0.68, 0.65, 0.60, 1.0],
         texture_file: "ganymede.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 52,
         metallic: 0.01,
         roughness: 0.82,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 2_634.1,
         mass_kg: 1.4819e23,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [268.2, 64.57],
         map: MapLayout {
             centre_longitude_deg: 180.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Callisto",
@@ -940,25 +863,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.060,
         color: [0.46, 0.44, 0.42, 1.0],
         texture_file: "callisto.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("JUPITER BARYCENTER"),
         mesh_subdivisions: 48,
         metallic: 0.01,
         roughness: 0.9,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 2_410.3,
         mass_kg: 1.0759e23,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [268.72, 64.83],
         map: MapLayout {
             centre_longitude_deg: 180.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Saturn",
@@ -967,8 +883,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 1.5,
         color: [0.83, 0.77, 0.56, 1.0],
         texture_file: "saturn.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 38.90,
             deg_per_day: 810.7939024,
@@ -976,7 +890,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 72,
         metallic: 0.0,
         roughness: 0.62,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.01,
         atmosphere_emissive: [0.82, 0.74, 0.55, 0.04],
         physical_radius_km: 58_232.0,
@@ -988,10 +901,7 @@ pub(super) const BODIES: [BodySpec; 19] = [
             outer_radius: 3.53,
         }),
         pole_ra_dec_deg: [40.589, 83.537],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Uranus",
@@ -1000,8 +910,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.64,
         color: [0.57, 0.82, 0.92, 1.0],
         texture_file: "uranus.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 203.81,
             deg_per_day: -501.1600928,
@@ -1009,19 +917,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 64,
         metallic: 0.0,
         roughness: 0.45,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.02,
         atmosphere_emissive: [0.52, 0.82, 0.92, 0.05],
         physical_radius_km: 25_362.0,
         mass_kg: 8.681e25,
         orbital_period_days: Some(30_688.5),
         semi_major_axis_au: Some(19.201),
-        rings: None,
         pole_ra_dec_deg: [257.311, -15.175],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Neptune",
@@ -1030,8 +933,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.62,
         color: [0.35, 0.45, 0.95, 1.0],
         texture_file: "neptune.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::Iau {
             w0_deg: 249.978,
             deg_per_day: 541.1397757,
@@ -1039,19 +940,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         mesh_subdivisions: 64,
         metallic: 0.0,
         roughness: 0.5,
-        emissive: [0.0, 0.0, 0.0],
         atmosphere_scale: 1.02,
         atmosphere_emissive: [0.32, 0.46, 0.96, 0.06],
         physical_radius_km: 24_622.0,
         mass_kg: 1.024e26,
         orbital_period_days: Some(60_182.0),
         semi_major_axis_au: Some(30.047),
-        rings: None,
         pole_ra_dec_deg: [299.36, 43.46],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Pluto",
@@ -1062,25 +958,20 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.018,
         color: [0.82, 0.76, 0.68, 1.0],
         texture_file: "pluto.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("CHARON"),
         mesh_subdivisions: 48,
         metallic: 0.0,
         roughness: 0.86,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 1_188.3,
         mass_kg: 1.303e22,
         orbital_period_days: Some(90_560.0),
         semi_major_axis_au: Some(39.482),
-        rings: None,
         pole_ra_dec_deg: [132.993, -6.163],
         map: MapLayout {
             centre_longitude_deg: 180.0,
             south_up: false,
         },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Charon",
@@ -1090,25 +981,14 @@ pub(super) const BODIES: [BodySpec; 19] = [
         visual_radius: 0.009,
         color: [0.74, 0.74, 0.72, 1.0],
         texture_file: "charon.png",
-        clouds: None,
-        model_file: None,
         spin: SpinModel::LockedTo("PLUTO BARYCENTER"),
         mesh_subdivisions: 36,
         metallic: 0.0,
         roughness: 0.9,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         physical_radius_km: 606.0,
         mass_kg: 1.586e21,
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
         pole_ra_dec_deg: [132.993, -6.163],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
     BodySpec {
         display_name: "Voyager 1",
@@ -1119,35 +999,20 @@ pub(super) const BODIES: [BodySpec; 19] = [
         // floating origin (`RenderOrigin`), not from this size.
         visual_radius: 0.5,
         color: [0.85, 0.82, 0.7, 1.0],
-        // Unused: rendered from `model_file`, not a textured sphere.
-        texture_file: "",
-        clouds: None,
         model_file: Some("models/spacecraft/voyager_probe.glb"),
         // Attitude is held dish-to-Earth by `update_body_positions`, not spun.
         spin: SpinModel::Iau {
             w0_deg: 0.0,
             deg_per_day: 0.0,
         },
-        mesh_subdivisions: 0,
-        metallic: 0.0,
-        roughness: 0.0,
-        emissive: [0.0, 0.0, 0.0],
-        atmosphere_scale: 0.0,
-        atmosphere_emissive: [0.0, 0.0, 0.0, 0.0],
         // Half the ~13 m magnetometer boom span plus the bus — the model's
         // bounding radius in metres, which also sets its render scale.
         physical_radius_km: 0.014,
         // Launch mass, including ~104 kg of hydrazine.
         mass_kg: 825.5,
-        // On a hyperbolic escape trajectory — no period or semi-major axis.
-        orbital_period_days: None,
-        semi_major_axis_au: None,
-        rings: None,
+        // On a hyperbolic escape trajectory, so no period or semi-major axis.
         pole_ra_dec_deg: [270.0, 66.56],
-        map: MapLayout {
-            centre_longitude_deg: 0.0,
-            south_up: false,
-        },
+        ..DEFAULT_BODY
     },
 ];
 
@@ -1171,8 +1036,8 @@ pub(super) fn drawn_size_factor(spec: &BodySpec, true_scale: bool) -> f32 {
 
 /// Rotation that stands a mesh's local +Z on the body's pole with local +X on
 /// its equator's node, so a further rotation by `W` about +Z puts +X on the prime
-/// meridian. Orients both the body and its cloud shell; the ring disc (normal +Y)
-/// uses `ring_rotation`.
+/// meridian. Orients the body, its cloud shell and its ring disc, whose normal is
+/// also +Z.
 pub(super) fn pole_rotation(spec: &BodySpec) -> Quat {
     let pole = spec.pole_scene();
     let node = spec.equator_node_scene();
@@ -1183,15 +1048,31 @@ pub(super) fn pole_rotation(spec: &BodySpec) -> Quat {
     ))
 }
 
-/// Rotation that lays `util::ring_mesh`'s +Y-normal disc in the body's
-/// equatorial plane.
-pub(super) fn ring_rotation(spec: &BodySpec) -> Quat {
-    Quat::from_rotation_arc(Vec3::Y, spec.pole_scene().as_vec3())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_body_sets_its_own_facts() {
+        for body in &BODIES {
+            let name = body.display_name;
+            assert!(!name.is_empty() && !body.spice_target.is_empty(), "{name}");
+            assert!(body.visual_radius > 0.0 && body.color[3] > 0.0, "{name}");
+            assert!(
+                body.physical_radius_km > 0.0 && body.mass_kg > 0.0,
+                "{name}"
+            );
+            assert_ne!(body.pole_ra_dec_deg, [0.0; 2], "{name}");
+            if body.model_file.is_none() {
+                assert!(!body.texture_file.is_empty(), "{name}");
+                assert!(body.mesh_subdivisions > 0 && body.roughness > 0.0, "{name}");
+                assert!(
+                    !matches!(body.spin, SpinModel::Iau { deg_per_day, .. } if deg_per_day == 0.0),
+                    "{name}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn au_to_scene_units_is_realistic_scale() {
@@ -1245,11 +1126,9 @@ mod tests {
     }
 
     #[test]
-    fn ring_rotation_puts_the_disc_normal_on_the_pole() {
+    fn pole_rotation_puts_the_ring_normal_on_the_pole() {
         let saturn = BODIES.iter().find(|b| b.display_name == "Saturn").unwrap();
-        let normal = ring_rotation(saturn) * Vec3::Y;
         let pole = saturn.pole_scene().as_vec3();
-        assert!((normal - pole).length() < 1e-5);
         assert!(((pole_rotation(saturn) * Vec3::Z) - pole).length() < 1e-5);
     }
 

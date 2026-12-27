@@ -198,10 +198,10 @@ only on a subset of machines; the hybrid is the better trade.
 - The sun-position and render-origin uniforms follow the existing pattern in
   `render.rs:sync_shader_sun_positions`.
 - Plain storage buffers only, no binding arrays: the DX12 bindless page fault
-  recorded in `CLAUDE.md` is a reminder to test this on the DX12 path before
+  recorded in `AGENTS.md` is a reminder to test this on the DX12 path before
   merging, but storage-buffer compute is the most trodden path on every wgpu
   backend.
-- Keep `asteroids_enabled`, the deterministic seed for the procedural fallback
+- Keep `asteroids_enabled`, the deterministic seed for the generated belt
   (the catalogue download can be optional like the textures), and the existing
   tests; add a test that the WESL Kepler solve agrees with
   `orbital_position_au` on a sampled set of elements, run on lavapipe in CI if

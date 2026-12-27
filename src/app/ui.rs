@@ -399,15 +399,7 @@ fn elapsed_days_at_midnight(date: NaiveDate, start_utc: DateTime<Utc>) -> f64 {
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .and_then(|d| d.pred_opt())
-        .map(|d| d.day())
-        .unwrap_or(31)
+    NaiveDate::from_ymd_opt(year, month, 1).map_or(31, |date| date.num_days_in_month().into())
 }
 
 /// Radius with a unit that suits its size: metres below a kilometre (Voyager's
