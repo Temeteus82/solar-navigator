@@ -1,15 +1,23 @@
 use super::camera::toggle_camera_mode_impl;
+use super::theme::{ACCENT, CARD_FILL, ON_ACCENT, WIDGET_BORDER};
 use super::types::{
     AU_TO_SCENE_UNITS, AppStatus, BODIES, BodyKind, BodyRuntime, BodyTrails, CameraMode,
     DatePickerRange, HorizonsSyncState, KM_PER_AU, MAX_SIMULATION_RATE_MULTIPLIER,
     MIN_SIMULATION_RATE_MULTIPLIER, OrbitCameraState, RenderSettings, SECONDS_PER_DAY,
     SIDE_PANEL_WIDTH_PX, SimulationEpoch, SimulationState, TextureStatus,
 };
-use super::util::format_simulation_speed;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use egui_phosphor::fill as icon;
+
+/// One-click simulation speeds, as multiples of real time.
+const SPEED_PRESETS: [(&str, f64); 4] = [
+    ("1×", 1.0),
+    ("1 min/s", 60.0),
+    ("1 h/s", 3_600.0),
+    ("1 d/s", SECONDS_PER_DAY),
+];
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_side_panel(
@@ -36,16 +44,13 @@ pub(super) fn draw_side_panel(
     // Fonts, colours and spacing are set once by `theme::apply_theme`.
     let ctx = contexts.ctx_mut()?;
     let theme = ctx.theme();
-    // Keep a small right inner_margin for readability but not so wide that
-    // the blank gutter makes the separator visible. The separator line itself
-    // is suppressed via show_separator_line(false) below.
     let panel_frame = egui::Frame::side_top_panel(&ctx.style_of(theme))
         .stroke(egui::Stroke::NONE)
         .inner_margin(egui::Margin {
-            left: 8,
-            right: 4,
-            top: 2,
-            bottom: 2,
+            left: 12,
+            right: 12,
+            top: 14,
+            bottom: 8,
         });
 
     // egui 0.35 unified Side/TopBottom/CentralPanel behind `Panel`, which is
@@ -66,13 +71,11 @@ pub(super) fn draw_side_panel(
         .show_separator_line(false)
         .frame(panel_frame)
         .show(&mut viewport_ui, |ui| {
-            ui.heading("Solar Navigator");
-            ui.small(format!("Mode: {mode_text}"));
-            ui.add_space(4.0);
+            ui.label(semibold("Solar Navigator").heading());
 
             // Primary navigation: a dropdown of every body, pinned above the
             // scrolling sections so it is always one click away.
-            let target_label = ui.label(format!("{} Target", icon::CROSSHAIR));
+            let target_label = ui.weak(format!("{} Target", icon::CROSSHAIR));
             let selected_name = simulation_state
                 .selected_body_index
                 .and_then(|index| BODIES.get(index))
@@ -104,31 +107,24 @@ pub(super) fn draw_side_panel(
                 .response
                 // Name the dropdown for screen readers (WCAG 3.3.2 / 4.1.2).
                 .labelled_by(target_label.id);
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             // Everything below scrolls together so no section is ever clipped on
             // a short window.
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
-                    egui::CollapsingHeader::new(format!(
-                        "{} Time & simulation",
-                        icon::CLOCK_COUNTDOWN
-                    ))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        let paused_text = if simulation_state.paused {
-                            format!("{} paused", icon::PAUSE)
-                        } else {
-                            format!("{} running", icon::PLAY)
-                        };
+                    card(ui, |ui| {
                         let elapsed_days = simulation_state.elapsed_simulation_days;
                         let current_utc = date_at(simulation_epoch.start_utc, elapsed_days);
-                        ui.label(format!(
-                            "Date: {}",
-                            current_utc.format("%Y-%m-%d %H:%M:%S UTC")
-                        ));
-                        ui.small(format!("Elapsed: {elapsed_days:+.3} days from launch"));
+                        ui.label(
+                            semibold(current_utc.format("%-d %b %Y").to_string())
+                                .size(24.0)
+                                .strong(),
+                        );
+                        // Monospace, so the running clock doesn't shift sideways.
+                        ui.monospace(current_utc.format("%H:%M:%S UTC").to_string());
+                        ui.weak(format!("{elapsed_days:+.3} days from launch"));
                         if let Some((first, last)) = date_picker_range.kernel_coverage
                             && !(first..=last).contains(&current_utc.date_naive())
                         {
@@ -138,30 +134,56 @@ pub(super) fn draw_side_panel(
                                 icon::WARNING
                             ));
                         }
-                        ui.label(format!(
-                            "Sim: {paused_text} | Speed: {}",
-                            format_simulation_speed(simulation_state.simulation_rate)
-                        ));
-                        ui.small(format!(
-                            "Days/s equivalent: {:.7}",
-                            simulation_state.simulation_rate / SECONDS_PER_DAY
-                        ));
+
+                        let play_text = if simulation_state.paused {
+                            format!("{} Play", icon::PLAY)
+                        } else {
+                            format!("{} Pause", icon::PAUSE)
+                        };
+                        let play_button =
+                            egui::Button::new(semibold(play_text).color(ON_ACCENT)).fill(ACCENT);
+                        if ui
+                            .add_sized([ui.available_width(), 32.0], play_button)
+                            .on_hover_text("Space")
+                            .clicked()
+                        {
+                            simulation_state.paused = !simulation_state.paused;
+                        }
+
+                        let speed_label = ui.weak("Speed");
+                        ui.columns_const(|columns: &mut [egui::Ui; SPEED_PRESETS.len()]| {
+                            for (ui, (label, rate)) in columns.iter_mut().zip(SPEED_PRESETS) {
+                                ui.spacing_mut().button_padding.x = 2.0;
+                                let selected = simulation_state.simulation_rate == rate;
+                                let button = egui::Button::selectable(
+                                    selected,
+                                    egui::RichText::new(label).small(),
+                                )
+                                .frame_when_inactive(true);
+                                if ui.add_sized([ui.available_width(), 26.0], button).clicked() {
+                                    simulation_state.simulation_rate = rate;
+                                }
+                            }
+                        });
+                        // The slider's value box takes what this leaves it.
+                        ui.spacing_mut().slider_width = ui.available_width() - 84.0;
                         ui.add(
                             egui::Slider::new(
                                 &mut simulation_state.simulation_rate,
                                 MIN_SIMULATION_RATE_MULTIPLIER..=MAX_SIMULATION_RATE_MULTIPLIER,
                             )
                             .logarithmic(true)
-                            .text("x realtime"),
-                        );
+                            .suffix("×"),
+                        )
+                        .labelled_by(speed_label.id);
 
-                        ui.add_space(4.0);
-                        ui.label("Jump to date:");
+                        ui.weak("Jump to date");
                         let max_day = days_in_month(
                             simulation_state.picker_year,
                             simulation_state.picker_month,
                         );
                         simulation_state.picker_day = simulation_state.picker_day.clamp(1, max_day);
+                        let mut go_to_date = false;
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut simulation_state.picker_year)
@@ -180,10 +202,12 @@ pub(super) fn draw_side_panel(
                                     .range(1..=max_day)
                                     .prefix("D "),
                             );
+                            go_to_date = ui
+                                .add_sized(ui.available_size(), egui::Button::new("Go"))
+                                .on_hover_text("Go to this date")
+                                .clicked();
                         });
-                        if ui
-                            .button(format!("{} Go to Date", icon::CALENDAR_CHECK))
-                            .clicked()
+                        if go_to_date
                             && let Some(date) = NaiveDate::from_ymd_opt(
                                 simulation_state.picker_year,
                                 simulation_state.picker_month,
@@ -201,120 +225,115 @@ pub(super) fn draw_side_panel(
                                 elapsed_days_at_midnight(date, simulation_epoch.start_utc);
                             trails.clear();
                         }
-                        if let Some((first, last)) = date_picker_range.kernel_coverage {
-                            ui.small(format!("SPICE kernel coverage: {first} to {last}"));
-                        }
                     });
 
-                    egui::CollapsingHeader::new(format!("{} Display", icon::EYE))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            ui.small(format!(
-                                "Distance scale: 1 AU = {AU_TO_SCENE_UNITS:.1} units (realistic)"
-                            ));
-                            ui.checkbox(&mut render_settings.stars_enabled, "Starfield backdrop");
-                            ui.checkbox(
-                                &mut render_settings.atmosphere_enabled,
-                                "Atmosphere halos",
-                            );
-                            ui.checkbox(&mut render_settings.trails_enabled, "Orbital trails");
-                            ui.checkbox(&mut render_settings.rings_enabled, "Planetary rings");
-                            ui.checkbox(&mut render_settings.orbits_enabled, "Orbital paths");
-                            ui.checkbox(&mut render_settings.asteroids_enabled, "Asteroid belt");
-                            ui.checkbox(&mut render_settings.true_scale, "True-scale bodies")
-                                .on_hover_text(
-                                    "Draw bodies at their real size, so moons sit at their real \
-                                     distance in planet radii. Voyager 1 keeps its display size.",
-                                );
-                        });
-
-                    // Always render this header so selecting/deselecting a body
+                    // Always show this card so selecting/deselecting a body
                     // swaps its contents in place instead of shifting the layout.
-                    egui::CollapsingHeader::new(format!("{} Selected body", icon::PLANET))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            if let Some(selected_index) = simulation_state.selected_body_index
-                                && let Some(spec) = BODIES.get(selected_index)
-                            {
-                                ui.label(spec.display_name);
-                                // Substantive body facts read at body size (15pt)
-                                // rather than 11pt `small` for legibility at desk
-                                // viewing distance (WCAG 1.4.4 / readability).
-                                ui.label(format!(
-                                    "Radius: {}",
-                                    format_radius(spec.physical_radius_km)
-                                ));
-                                ui.label(format!("Mass: {:.3e} kg", spec.mass_kg));
-                                if let Some(period_days) = spec.orbital_period_days {
-                                    if period_days < 800.0 {
-                                        ui.label(format!("Orbital period: {period_days:.2} days"));
-                                    } else {
-                                        ui.label(format!(
-                                            "Orbital period: {:.2} years",
-                                            period_days / 365.256
-                                        ));
-                                    }
-                                }
-                                if let Some(sma_au) = spec.semi_major_axis_au {
-                                    ui.label(format!("Semi-major axis: {sma_au:.3} AU"));
-                                }
-                                if let Some(position) = body_runtime.positions.get(selected_index) {
-                                    let distance_au = position.length() / AU_TO_SCENE_UNITS;
-                                    let distance_km = distance_au * KM_PER_AU;
-                                    ui.label(format!(
-                                        "Distance from Sun: {distance_au:.3} AU ({:.3e} km)",
-                                        distance_km
-                                    ));
-                                    // Light-travel time (one-way) from the Sun.
-                                    let light_minutes = distance_au * 499.004784 / 60.0;
-                                    ui.label(format!("Light from Sun: {light_minutes:.2} min"));
-                                }
-                            } else {
-                                ui.small("Pick a target above to inspect it.");
+                    let selected_body = simulation_state
+                        .selected_body_index
+                        .and_then(|index| Some((index, BODIES.get(index)?)));
+                    let body_title = selected_body.map_or("Selected body", |(_, b)| b.display_name);
+                    section(
+                        ui,
+                        "selected_body",
+                        icon::PLANET,
+                        body_title,
+                        true,
+                        None,
+                        |ui| {
+                            let Some((selected_index, spec)) = selected_body else {
+                                ui.weak("Pick a target above to inspect it.");
+                                return;
+                            };
+                            fact(ui, "Radius", format_radius(spec.physical_radius_km));
+                            fact(ui, "Mass", format!("{:.3e} kg", spec.mass_kg));
+                            if let Some(period_days) = spec.orbital_period_days {
+                                let period = if period_days < 800.0 {
+                                    format!("{period_days:.2} days")
+                                } else {
+                                    format!("{:.2} years", period_days / 365.256)
+                                };
+                                fact(ui, "Orbital period", period);
                             }
-                        });
+                            if let Some(sma_au) = spec.semi_major_axis_au {
+                                fact(ui, "Semi-major axis", format!("{sma_au:.3} AU"));
+                            }
+                            if let Some(position) = body_runtime.positions.get(selected_index) {
+                                let distance_au = position.length() / AU_TO_SCENE_UNITS;
+                                fact(ui, "Distance from Sun", format!("{distance_au:.3} AU"));
+                                fact(ui, "", format!("{:.3e} km", distance_au * KM_PER_AU));
+                                // Light-travel time (one-way) from the Sun.
+                                let light_minutes = distance_au * 499.004784 / 60.0;
+                                fact(ui, "Light from Sun", format!("{light_minutes:.2} min"));
+                            }
+                        },
+                    );
 
-                    egui::CollapsingHeader::new(format!(
-                        "{} Camera & controls",
-                        icon::VIDEO_CAMERA
-                    ))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        let camera_mode_label = match orbit_camera.mode {
-                            CameraMode::Orbit => "Orbit",
-                            CameraMode::Free => "Free fly",
-                        };
-                        ui.label(format!("Camera: {camera_mode_label}"));
-                        ui.small(format!("Distance: {:.2}", orbit_camera.distance));
-                        if ui
-                            .button(format!("{} Toggle free camera (F)", icon::NAVIGATION_ARROW))
-                            .clicked()
-                        {
-                            toggle_camera_mode_impl(
-                                &mut orbit_camera,
-                                &mut simulation_state,
-                                &body_runtime,
-                                render_settings.true_scale,
+                    section(ui, "display", icon::EYE, "Display", true, None, |ui| {
+                        toggle(ui, &mut render_settings.stars_enabled, "Starfield backdrop");
+                        toggle(
+                            ui,
+                            &mut render_settings.atmosphere_enabled,
+                            "Atmosphere halos",
+                        );
+                        toggle(ui, &mut render_settings.trails_enabled, "Orbital trails");
+                        toggle(ui, &mut render_settings.rings_enabled, "Planetary rings");
+                        toggle(ui, &mut render_settings.orbits_enabled, "Orbital paths");
+                        toggle(ui, &mut render_settings.asteroids_enabled, "Asteroid belt");
+                        toggle(ui, &mut render_settings.true_scale, "True-scale bodies")
+                            .on_hover_text(
+                                "Draw bodies at their real size, so moons sit at their real \
+                                 distance in planet radii. Voyager 1 keeps its display size.",
                             );
-                        }
-
-                        ui.add_space(4.0);
-                        if orbit_camera.mode == CameraMode::Free {
-                            ui.label("- WASD: move, Q/E: down/up");
-                            ui.label("- Drag: look around");
-                            ui.label("- Shift: boost speed");
-                            ui.label("- F: back to orbit camera");
-                        } else {
-                            ui.label("- Left or right drag: orbit");
-                            ui.label("- Shift + left drag: pan");
-                            ui.label("- Mouse wheel / trackpad scroll: zoom");
-                            ui.label("- WASD: orbit, Q/E: zoom (keyboard)");
-                            ui.label("- F: free camera");
-                        }
-                        ui.label("- Space: pause/unpause");
-                        ui.label("- Up/Down: simulation speed");
-                        ui.label("- Backspace: reset time/view");
                     });
+
+                    section(
+                        ui,
+                        "camera",
+                        icon::VIDEO_CAMERA,
+                        "Camera & controls",
+                        false,
+                        None,
+                        |ui| {
+                            let camera_mode_label = match orbit_camera.mode {
+                                CameraMode::Orbit => "Orbit",
+                                CameraMode::Free => "Free fly",
+                            };
+                            ui.label(format!("Camera: {camera_mode_label}"));
+                            ui.small(format!("Distance: {:.2}", orbit_camera.distance));
+                            if ui
+                                .button(format!(
+                                    "{} Toggle free camera (F)",
+                                    icon::NAVIGATION_ARROW
+                                ))
+                                .clicked()
+                            {
+                                toggle_camera_mode_impl(
+                                    &mut orbit_camera,
+                                    &mut simulation_state,
+                                    &body_runtime,
+                                    render_settings.true_scale,
+                                );
+                            }
+
+                            ui.add_space(4.0);
+                            if orbit_camera.mode == CameraMode::Free {
+                                ui.weak("WASD: move, Q/E: down/up");
+                                ui.weak("Drag: look around");
+                                ui.weak("Shift: boost speed");
+                                ui.weak("F: back to orbit camera");
+                            } else {
+                                ui.weak("Left or right drag: orbit");
+                                ui.weak("Shift + left drag: pan");
+                                ui.weak("Mouse wheel / trackpad scroll: zoom");
+                                ui.weak("WASD: orbit, Q/E: zoom (keyboard)");
+                                ui.weak("F: free camera");
+                            }
+                            ui.weak("Space: pause/unpause");
+                            ui.weak("Up/Down: simulation speed");
+                            ui.weak("Backspace: reset time/view");
+                        },
+                    );
 
                     // Diagnostics are demoted out of prime real estate, but the
                     // section auto-expands when there's something wrong to see.
@@ -332,14 +351,21 @@ pub(super) fn draw_side_panel(
                     } else {
                         icon::INFO
                     };
-                    // The icon flips with `has_issues`, so pin the id: egui
-                    // otherwise derives it from the title text and would forget
-                    // the open/closed state whenever the icon changes.
-                    egui::CollapsingHeader::new(format!("{diagnostics_icon} Status & diagnostics"))
-                        .id_salt("status_and_diagnostics")
-                        .default_open(has_issues)
-                        .open(issues_just_appeared.then_some(true))
-                        .show(ui, |ui| {
+                    section(
+                        ui,
+                        "status_and_diagnostics",
+                        diagnostics_icon,
+                        "Status & diagnostics",
+                        has_issues,
+                        issues_just_appeared.then_some(true),
+                        |ui| {
+                            ui.small(format!("Ephemeris: {mode_text}"));
+                            if let Some((first, last)) = date_picker_range.kernel_coverage {
+                                ui.small(format!("SPICE kernel coverage: {first} to {last}"));
+                            }
+                            ui.small(format!(
+                                "Distance scale: 1 AU = {AU_TO_SCENE_UNITS:.1} units"
+                            ));
                             ui.small(&app_status.status_line);
                             ui.small(&horizons_sync.status_line);
                             let retry_in_progress = horizons_sync.task.is_some();
@@ -379,11 +405,131 @@ pub(super) fn draw_side_panel(
                             for failure in &texture_status.failed {
                                 ui.small(format!("Texture load failed: {failure}"));
                             }
-                        });
+                        },
+                    );
                 });
         });
 
     Ok(())
+}
+
+/// Text in the panel font's semibold weight.
+fn semibold(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).variation("wght", 600.0)
+}
+
+/// A rounded card spanning the panel's width.
+fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(CARD_FILL)
+        .corner_radius(10)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+}
+
+/// A collapsible card. `id` keeps its open/closed state when the icon or title
+/// changes; `force_open` overrides that state for this frame.
+fn section(
+    ui: &mut egui::Ui,
+    id: &str,
+    icon: &str,
+    title: &str,
+    default_open: bool,
+    force_open: Option<bool>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    card(ui, |ui| {
+        egui::CollapsingHeader::new(semibold(format!("{icon}  {title}")))
+            .id_salt(id)
+            .default_open(default_open)
+            .open(force_open)
+            .show_unindented(ui, contents);
+    });
+}
+
+/// One body fact: its name on the left, its value on the right.
+fn fact(ui: &mut egui::Ui, name: &str, value: String) {
+    ui.scope(|ui| {
+        // Rows of plain text don't need a button's height.
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.horizontal(|ui| {
+            ui.weak(name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(value)
+            });
+        });
+    });
+}
+
+/// A full-width on/off row with a switch at its right end. Clicking anywhere on
+/// the row flips it; screen readers get a checkbox.
+fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 24.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *on, label)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let highlighted = response.hovered() || response.has_focus();
+    let text_color = if highlighted {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let painter = ui.painter();
+    painter.text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::TextStyle::Body.resolve(ui.style()),
+        text_color,
+    );
+
+    let track = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 17.0, rect.center().y),
+        egui::vec2(32.0, 18.0),
+    );
+    // The track is an outline when off and filled when on, and the knob changes
+    // side, so the state never rests on colour alone.
+    let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+    let outline = if highlighted || *on {
+        ACCENT
+    } else {
+        WIDGET_BORDER
+    };
+    painter.rect(
+        track,
+        9.0,
+        CARD_FILL.lerp_to_gamma(ACCENT, how_on),
+        egui::Stroke::new(1.5, outline),
+        egui::StrokeKind::Inside,
+    );
+    let knob_x = egui::lerp((track.left() + 9.0)..=(track.right() - 9.0), how_on);
+    painter.circle_filled(
+        egui::pos2(knob_x, track.center().y),
+        5.0,
+        WIDGET_BORDER.lerp_to_gamma(ON_ACCENT, how_on),
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            track.expand(3.0),
+            12.0,
+            egui::Stroke::new(1.0, ACCENT),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 /// The date the panel shows `elapsed_days` after launch, to the nearest
