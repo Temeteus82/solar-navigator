@@ -1,6 +1,6 @@
 # Asset Attribution
 
-Last updated: 2026-04-19
+Last updated: 2026-12-30
 
 This project can use external planetary textures and SPICE data files that are
 not authored by Solar Navigator contributors.
@@ -31,6 +31,17 @@ Suggested attribution text:
 - Charon mosaic:
   <https://astrogeology.usgs.gov/search/map/charon_new_horizons_lorri_mvic_global_mosaic_300m>
 - Download script: `scripts/download_textures_minor_bodies_science.sh`
+
+## Fonts
+
+### Inter
+
+- Website: <https://rsms.me/inter/>, release 4.1
+- Files: `assets/fonts/InterVariable.ttf`, embedded in the app, with its
+  licence (SIL Open Font License 1.1) in `assets/fonts/Inter-LICENSE.txt`
+- Changes: trimmed to Latin, punctuation, currency, arrows and maths, which also
+  drops the private-use glyphs that clash with the panel's icon font:
+  `python3 -m fontTools.subset InterVariable.ttf --unicodes='U+0020-024F,U+2000-206F,U+20A0-20CF,U+2190-22FF'`
 
 ## SPICE Data Sources
 
