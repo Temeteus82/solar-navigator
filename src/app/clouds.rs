@@ -226,10 +226,24 @@ fn fetch_layer(
         .and_then(reqwest::blocking::Response::error_for_status)
         .and_then(reqwest::blocking::Response::bytes)
         .map_err(|err| format!("{layer}: {err}"))?;
-    // A WMS error is an XML document, which fails here.
-    image::load_from_memory_with_format(&bytes, ImageFormat::Png)
+    decode_layer(&bytes).map_err(|err| format!("{layer}: {err}"))
+}
+
+/// Decodes a GIBS reply. A WMS error is an XML document sent with HTTP 200, so
+/// the message quotes the start of a text reply: it holds the real cause.
+fn decode_layer(bytes: &[u8]) -> Result<RgbaImage, String> {
+    image::load_from_memory_with_format(bytes, ImageFormat::Png)
         .map(|image| image.to_rgba8())
-        .map_err(|err| format!("{layer}: not a PNG ({err})"))
+        .map_err(|err| {
+            let text = std::str::from_utf8(bytes).unwrap_or("binary data");
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reply: String = line
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(1000)
+                .collect();
+            format!("not a PNG ({err}); the server sent: {reply}")
+        })
 }
 
 /// Cloud cover per texel from the day pass, or the night pass where the day
@@ -326,7 +340,7 @@ fn mask_image(mask: &GrayImage) -> Image {
 
 #[cfg(test)]
 mod tests {
-    use super::{PALETTE, cloud_mask, cover_at_kelvin, mask_image};
+    use super::{PALETTE, cloud_mask, cover_at_kelvin, decode_layer, mask_image};
     use image::{GrayImage, Rgba, RgbaImage};
 
     #[test]
@@ -352,6 +366,13 @@ mod tests {
         assert_eq!(mask.as_raw(), &[255, 0, 255, 0]);
         assert_eq!(coverage, 0.75);
         assert!(cover_at_kelvin(290.0) == 0.0 && cover_at_kelvin(220.0) == 1.0);
+    }
+
+    #[test]
+    fn a_wms_error_reply_is_quoted() {
+        let reply = b"<ServiceException>\nUnable to download block 11, 2.\n</ServiceException>";
+        let err = decode_layer(reply).unwrap_err();
+        assert!(err.contains("<ServiceException> Unable to download block 11, 2."));
     }
 
     #[test]
