@@ -79,6 +79,10 @@ pub(super) struct ScatteringMaterial {
     /// of repeated scattering.
     #[uniform(4)]
     pub(super) geometry: Vec4,
+    /// Places it among the body's other translucent layers, which share its
+    /// centre and so would tie in the back-to-front order: after (positive) a
+    /// cloud shell, before (negative) rings.
+    pub(super) sort_bias: f32,
 }
 
 impl ScatteringMaterial {
@@ -127,6 +131,7 @@ impl ScatteringMaterial {
                 },
                 0.0,
             ),
+            sort_bias: if body.rings.is_some() { -1e-3 } else { 1e-3 },
         }
     }
 
@@ -145,10 +150,8 @@ impl Material for ScatteringMaterial {
         AlphaMode::Premultiplied
     }
 
-    /// Draws it after the body's cloud shell, which has the same centre and
-    /// would otherwise tie with it in the back-to-front order.
     fn depth_bias(&self) -> f32 {
-        1e-3
+        self.sort_bias
     }
 
     fn enable_shadows() -> bool {
