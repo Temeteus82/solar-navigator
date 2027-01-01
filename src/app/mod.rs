@@ -25,9 +25,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::transform::TransformSystems;
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass};
 use chrono::Datelike;
-use materials::{
-    CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial, ScatteringMaterial,
-};
+use materials::{CloudMaskMaterial, PlanetRingMaterial, ScatteringMaterial, SunGlowMaterial};
 use std::f32::consts::PI;
 use std::sync::Mutex;
 use types::{
@@ -130,7 +128,7 @@ pub(crate) fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(MaterialPlugin::<PlanetAtmosphereMaterial>::default())
+        .add_plugins(MaterialPlugin::<SunGlowMaterial>::default())
         .add_plugins(MaterialPlugin::<PlanetRingMaterial>::default())
         .add_plugins(MaterialPlugin::<ScatteringMaterial>::default())
         .add_plugins(MaterialPlugin::<CloudMaskMaterial>::default())

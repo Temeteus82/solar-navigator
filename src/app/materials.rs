@@ -10,28 +10,40 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
+/// A shell's mesh over the edge of what is drawn on it, so that its flat facets
+/// stay outside that edge.
+const SHELL_MESH_MARGIN: f32 = 1.005;
+
+/// The Sun's corona: a glow that fades out with distance from its disc.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub(super) struct PlanetAtmosphereMaterial {
+pub(super) struct SunGlowMaterial {
+    /// xyz = light at the edge of the disc, w = the Sun's radius in mesh units.
     #[uniform(0)]
-    pub(super) tint: LinearRgba,
+    light: Vec4,
+    /// x = where the glow ends, in solar radii; yzw unused.
     #[uniform(1)]
-    pub(super) params: Vec4,
-    /// xyz = the Sun's render-space position (it sits at `-RenderOrigin`
-    /// under the floating origin); w unused. Refreshed every frame by
-    /// `render::sync_shader_sun_positions`.
-    #[uniform(2)]
-    pub(super) sun_position: Vec4,
-    /// x = `-dot(normal, view)` where a ray grazing the planet's limb leaves
-    /// the shell, `sqrt(1 - 1/scale^2)` for a shell `scale` planet radii out
-    /// (the same from any viewing distance); yzw unused. The shader fades the
-    /// glow from there to the shell's silhouette.
-    #[uniform(3)]
-    pub(super) shell: Vec4,
+    extent: Vec4,
 }
 
-impl Material for PlanetAtmosphereMaterial {
+impl SunGlowMaterial {
+    const EXTENT: f32 = 5.0;
+
+    pub(super) fn new(sun: &BodySpec) -> Self {
+        Self {
+            light: Vec3::from(sun.emissive).extend(sun.visual_radius),
+            extent: Vec4::new(Self::EXTENT, 0.0, 0.0, 0.0),
+        }
+    }
+
+    /// Radius of the sphere mesh to draw it on.
+    pub(super) fn mesh_radius(&self) -> f32 {
+        self.light.w * self.extent.x * SHELL_MESH_MARGIN
+    }
+}
+
+impl Material for SunGlowMaterial {
     fn fragment_shader() -> ShaderRef {
-        "shaders/planet_atmosphere.wesl".into()
+        "shaders/sun_glow.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -49,11 +61,6 @@ impl Material for PlanetAtmosphereMaterial {
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = Some(Face::Front);
-
-        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
-            depth_stencil.depth_write_enabled = Some(false);
-        }
-
         Ok(())
     }
 }
@@ -95,9 +102,6 @@ impl ScatteringMaterial {
     /// Strength of light scattered more than once by `thick_haze`, set by eye: at
     /// 1 a hazy limb outshines the sunlit ground.
     const REPEATED_SCATTERING: f32 = 0.4;
-    /// The shell's mesh over the top of the air, so that its flat facets stay
-    /// outside it.
-    const MESH_MARGIN: f32 = 1.005;
 
     pub(super) fn new(air: &ScatteringSpec, body: &BodySpec) -> Self {
         let radius_km = body.physical_radius_km as f32;
@@ -137,7 +141,7 @@ impl ScatteringMaterial {
 
     /// Radius of the sphere mesh to draw it on.
     pub(super) fn mesh_radius(&self) -> f32 {
-        self.geometry.x * self.geometry.y * Self::MESH_MARGIN
+        self.geometry.x * self.geometry.y * SHELL_MESH_MARGIN
     }
 }
 

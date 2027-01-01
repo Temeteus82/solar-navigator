@@ -113,9 +113,7 @@ pub(super) struct BodySpec {
     pub(super) metallic: f32,
     pub(super) roughness: f32,
     pub(super) emissive: [f32; 3],
-    pub(super) atmosphere_scale: f32,
-    pub(super) atmosphere_emissive: [f32; 4],
-    /// Air that scatters sunlight, drawn instead of the `atmosphere_scale` halo.
+    /// Air that scatters sunlight.
     pub(super) scattering: Option<ScatteringSpec>,
     // Physical info shown in the body details panel (not used for physics/rendering).
     pub(super) physical_radius_km: f64,
@@ -161,7 +159,7 @@ pub(super) struct ScatteringSpec {
 pub(super) struct CloudSpec {
     pub(super) texture_file: &'static str,
     /// Shell radius as a multiple of the body's radius; keep it below the
-    /// atmosphere-glow halo (`atmosphere_scale`).
+    /// top of the body's air.
     pub(super) shell_scale: f32,
     pub(super) kind: CloudKind,
 }
@@ -577,8 +575,6 @@ const DEFAULT_BODY: BodySpec = BodySpec {
     metallic: 0.0,
     roughness: 0.0,
     emissive: [0.0; 3],
-    atmosphere_scale: 0.0,
-    atmosphere_emissive: [0.0; 4],
     scattering: None,
     physical_radius_km: 0.0,
     mass_kg: 0.0,
@@ -608,8 +604,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         metallic: 0.0,
         roughness: 0.6,
         emissive: [2.4, 1.7, 0.9],
-        atmosphere_scale: 1.12,
-        atmosphere_emissive: [0.95, 0.66, 0.24, 0.12],
         physical_radius_km: 695_700.0,
         mass_kg: 1.989e30,
         pole_ra_dec_deg: [286.13, 63.87],
