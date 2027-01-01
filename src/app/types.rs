@@ -115,6 +115,8 @@ pub(super) struct BodySpec {
     pub(super) emissive: [f32; 3],
     pub(super) atmosphere_scale: f32,
     pub(super) atmosphere_emissive: [f32; 4],
+    /// Air that scatters sunlight, drawn instead of the `atmosphere_scale` halo.
+    pub(super) scattering: Option<ScatteringSpec>,
     // Physical info shown in the body details panel (not used for physics/rendering).
     pub(super) physical_radius_km: f64,
     pub(super) mass_kg: f64,
@@ -130,6 +132,23 @@ pub(super) struct BodySpec {
     pub(super) pole_ra_dec_deg: [f64; 2],
     // How the surface texture is laid out, so its longitudes land on the body's.
     pub(super) map: MapLayout,
+}
+
+/// The directional light's strength. Planets are lit alike at any distance from
+/// the Sun (see `render::apply_lighting_preset`).
+pub(super) const SUNLIGHT_LUX: f32 = 1_800.0;
+
+/// How a body's air scatters sunlight: molecules (Rayleigh, which gives the
+/// colour) and haze (Mie, colourless). Each thins by a factor e per scale height.
+#[derive(Clone, Copy)]
+pub(super) struct ScatteringSpec {
+    /// Scattering at the surface for red, green and blue light.
+    pub(super) rayleigh_per_km: [f32; 3],
+    pub(super) rayleigh_scale_height_km: f32,
+    pub(super) mie_per_km: f32,
+    pub(super) mie_scale_height_km: f32,
+    /// Henyey-Greenstein `g`: 0 scatters evenly, 1 straight ahead.
+    pub(super) mie_forward_bias: f32,
 }
 
 /// A translucent cloud shell drawn just above a body's surface.
@@ -555,6 +574,7 @@ const DEFAULT_BODY: BodySpec = BodySpec {
     emissive: [0.0; 3],
     atmosphere_scale: 0.0,
     atmosphere_emissive: [0.0; 4],
+    scattering: None,
     physical_radius_km: 0.0,
     mass_kg: 0.0,
     orbital_period_days: None,
@@ -665,11 +685,19 @@ pub(super) const BODIES: [BodySpec; 19] = [
             kind: CloudKind::Weather,
         }),
         spin: SpinModel::EarthRotationAngle,
-        mesh_subdivisions: 64,
+        // Fine enough that the globe's flat facets do not show through the air
+        // at its limb.
+        mesh_subdivisions: 256,
         metallic: 0.05,
         roughness: 0.52,
-        atmosphere_scale: 1.03,
-        atmosphere_emissive: [0.32, 0.58, 1.0, 0.09],
+        // Sea-level values from Hillaire 2020, table 1.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.005802, 0.013558, 0.0331],
+            rayleigh_scale_height_km: 8.0,
+            mie_per_km: 0.003996,
+            mie_scale_height_km: 1.2,
+            mie_forward_bias: 0.8,
+        }),
         physical_radius_km: 6_371.0,
         mass_kg: 5.972e24,
         orbital_period_days: Some(365.256),

@@ -1,5 +1,5 @@
 use super::materials::{
-    CloudMask, CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial,
+    CloudMask, CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial, ScatteringMaterial,
 };
 use super::simulation::position_is_reconstructed;
 use super::types::{
@@ -54,6 +54,7 @@ pub(super) fn setup_scene(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atmosphere_materials: ResMut<Assets<PlanetAtmosphereMaterial>>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
+    mut scattering_materials: ResMut<Assets<ScatteringMaterial>>,
     mut cloud_materials: ResMut<Assets<CloudMaskMaterial>>,
     mut images: ResMut<Assets<Image>>,
     asset_server: Res<AssetServer>,
@@ -224,7 +225,24 @@ pub(super) fn setup_scene(
             commands.entity(body_entity).insert(NotShadowCaster);
         }
 
-        if spec.atmosphere_scale > 1.0 {
+        if let Some(air) = &spec.scattering {
+            let material = ScatteringMaterial::new(air, spec);
+            commands.spawn((
+                Mesh3d(sphere_mesh(
+                    &mut meshes,
+                    material.mesh_radius(),
+                    spec.mesh_subdivisions,
+                )),
+                MeshMaterial3d(scattering_materials.add(material)),
+                Transform::default(),
+                WorldPosition::default(),
+                BodyLayer {
+                    index,
+                    kind: LayerKind::Atmosphere,
+                },
+                NotShadowCaster,
+            ));
+        } else if spec.atmosphere_scale > 1.0 {
             let atmosphere_mesh = sphere_mesh(
                 &mut meshes,
                 spec.visual_radius * spec.atmosphere_scale,

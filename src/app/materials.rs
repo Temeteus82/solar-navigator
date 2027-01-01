@@ -1,3 +1,4 @@
+use super::types::{BodySpec, SUNLIGHT_LUX, ScatteringSpec};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
     ExtendedMaterial, Material, MaterialExtension, MaterialPipeline, MaterialPipelineKey,
@@ -53,6 +54,96 @@ impl Material for PlanetAtmosphereMaterial {
             depth_stencil.depth_write_enabled = Some(false);
         }
 
+        Ok(())
+    }
+}
+
+/// Air drawn by adding up scattered sunlight along the line of sight
+/// (`BodySpec::scattering`). Lengths in the uniforms are in planet radii.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub(super) struct ScatteringMaterial {
+    /// xyz = the Sun's render-space position, refreshed every frame by
+    /// `render::sync_shader_sun_positions`; w = its illuminance (lux).
+    #[uniform(0)]
+    pub(super) sun: Vec4,
+    /// xyz = scattering per radius at the surface for RGB, w = scale height.
+    #[uniform(1)]
+    pub(super) rayleigh: Vec4,
+    /// x = scattering per radius at the surface, y = scale height, z = forward bias.
+    #[uniform(2)]
+    pub(super) mie: Vec4,
+    /// x = the planet's radius in mesh units, y = top of the air.
+    #[uniform(3)]
+    pub(super) geometry: Vec4,
+}
+
+impl ScatteringMaterial {
+    /// Real air is about a pixel thick per scale height when a planet fills the
+    /// view, so it is drawn this much taller, and thinner to match: looking
+    /// straight down, it is as clear as the real thing.
+    const HEIGHT_EXAGGERATION: f32 = 2.0;
+    /// Where the air is taken to end, in scale heights.
+    const TOP_SCALE_HEIGHTS: f32 = 10.0;
+    /// The shell's mesh over the top of the air, so that its flat facets stay
+    /// outside it.
+    const MESH_MARGIN: f32 = 1.005;
+
+    pub(super) fn new(air: &ScatteringSpec, body: &BodySpec) -> Self {
+        let radius_km = body.physical_radius_km as f32;
+        let density = radius_km / Self::HEIGHT_EXAGGERATION;
+        let height = Self::HEIGHT_EXAGGERATION / radius_km;
+        let scale_height = air.rayleigh_scale_height_km * height;
+        Self {
+            sun: Vec3::ZERO.extend(SUNLIGHT_LUX),
+            rayleigh: (Vec3::from(air.rayleigh_per_km) * density).extend(scale_height),
+            mie: Vec4::new(
+                air.mie_per_km * density,
+                air.mie_scale_height_km * height,
+                air.mie_forward_bias,
+                0.0,
+            ),
+            geometry: Vec4::new(
+                body.visual_radius,
+                1.0 + Self::TOP_SCALE_HEIGHTS * scale_height,
+                0.0,
+                0.0,
+            ),
+        }
+    }
+
+    /// Radius of the sphere mesh to draw it on.
+    pub(super) fn mesh_radius(&self) -> f32 {
+        self.geometry.x * self.geometry.y * Self::MESH_MARGIN
+    }
+}
+
+impl Material for ScatteringMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/atmosphere_scattering.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Premultiplied
+    }
+
+    /// Draws it after the body's cloud shell, which has the same centre and
+    /// would otherwise tie with it in the back-to-front order.
+    fn depth_bias(&self) -> f32 {
+        1e-3
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // The shader picks the side to draw: it depends on where the camera is.
+        descriptor.primitive.cull_mode = None;
         Ok(())
     }
 }
@@ -159,6 +250,7 @@ mod tests {
         AU_TO_SCENE_UNITS, BODIES, RingSpec, drawn_size_factor, pole_rotation,
     };
     use super::super::util::eclipj2000_to_scene;
+    use super::ScatteringMaterial;
     use crate::ephemeris::heliocentric_orbit;
     use bevy::math::DVec3;
     use bevy::prelude::*;
@@ -188,6 +280,25 @@ mod tests {
         }
         let t = ((perp_dist - planet_radius * 0.85) / (planet_radius * 0.35)).clamp(0.0, 1.0);
         1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    #[test]
+    fn scattering_shell_mesh_stays_outside_the_air() {
+        for body in &BODIES {
+            let Some(air) = &body.scattering else {
+                continue;
+            };
+            let material = ScatteringMaterial::new(air, body);
+            // The middle of a UV sphere's facet is this much nearer the centre.
+            let facet = (std::f32::consts::PI / body.mesh_subdivisions as f32)
+                .cos()
+                .powi(2);
+            assert!(
+                material.mesh_radius() * facet > material.geometry.x * material.geometry.y,
+                "{}'s facets cut into its air",
+                body.display_name
+            );
+        }
     }
 
     #[test]
