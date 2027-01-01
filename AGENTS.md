@@ -399,7 +399,7 @@ Custom shaders are **WESL** (`.wesl`): since Bevy 0.20 a `.wgsl` file goes to wg
 builds (one `failed to create shader module` error in the log). Write
 `import bevy_pbr::render::forward_io::VertexOutput;` and `@group(constants::MATERIAL_BIND_GROUP)`.
 
-Bodies with `BodySpec::scattering` (only Earth so far) use `ScatteringMaterial`, ray-marched air,
+Bodies with `BodySpec::scattering` (Venus, Earth, Mars) use `ScatteringMaterial`, ray-marched air,
 instead of the halo below. Give them a high `mesh_subdivisions`, or facets show at the limb.
 
 `PlanetAtmosphereMaterial` (`materials.rs`) uses `assets/shaders/planet_atmosphere.wesl`. It is rendered front-face-culled with additive blending and no depth write, creating a limb-glow halo. The `params` uniform encodes `(density, rim_power, forward_phase_power, brightness)`. Because only back faces are drawn, every visible normal points away from the viewer; the `shell` uniform carries the grazing-ray value the shader needs to fade the glow from the planet's limb out to the shell's edge.

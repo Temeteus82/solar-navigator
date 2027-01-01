@@ -69,11 +69,15 @@ pub(super) struct ScatteringMaterial {
     /// xyz = scattering per radius at the surface for RGB, w = scale height.
     #[uniform(1)]
     pub(super) rayleigh: Vec4,
-    /// x = scattering per radius at the surface, y = scale height, z = forward bias.
+    /// The same for haze or dust.
     #[uniform(2)]
     pub(super) mie: Vec4,
-    /// x = the planet's radius in mesh units, y = top of the air.
+    /// xyz = haze scattering plus absorption, w = its forward bias.
     #[uniform(3)]
+    pub(super) mie_extinction: Vec4,
+    /// x = the planet's radius in mesh units, y = top of the air, z = strength
+    /// of repeated scattering.
+    #[uniform(4)]
     pub(super) geometry: Vec4,
 }
 
@@ -84,6 +88,9 @@ impl ScatteringMaterial {
     const HEIGHT_EXAGGERATION: f32 = 2.0;
     /// Where the air is taken to end, in scale heights.
     const TOP_SCALE_HEIGHTS: f32 = 10.0;
+    /// Strength of light scattered more than once by `thick_haze`, set by eye: at
+    /// 1 a hazy limb outshines the sunlit ground.
+    const REPEATED_SCATTERING: f32 = 0.4;
     /// The shell's mesh over the top of the air, so that its flat facets stay
     /// outside it.
     const MESH_MARGIN: f32 = 1.005;
@@ -92,20 +99,32 @@ impl ScatteringMaterial {
         let radius_km = body.physical_radius_km as f32;
         let density = radius_km / Self::HEIGHT_EXAGGERATION;
         let height = Self::HEIGHT_EXAGGERATION / radius_km;
-        let scale_height = air.rayleigh_scale_height_km * height;
+        let top_km = air.rayleigh_scale_height_km.max(air.mie_scale_height_km);
+        let mut mie = Vec3::from(air.mie_per_km);
+        let mut mie_extinction = Vec3::from(air.mie_extinction_per_km);
+        let mut forward_bias = air.mie_forward_bias;
+        if air.thick_haze {
+            // Light scattered almost straight ahead carries on as if it had not
+            // been (the delta-Eddington scaling of Joseph et al. 1976).
+            let ahead = forward_bias * forward_bias;
+            mie_extinction -= mie * ahead;
+            mie *= 1.0 - ahead;
+            forward_bias /= 1.0 + forward_bias;
+        }
         Self {
             sun: Vec3::ZERO.extend(SUNLIGHT_LUX),
-            rayleigh: (Vec3::from(air.rayleigh_per_km) * density).extend(scale_height),
-            mie: Vec4::new(
-                air.mie_per_km * density,
-                air.mie_scale_height_km * height,
-                air.mie_forward_bias,
-                0.0,
-            ),
+            rayleigh: (Vec3::from(air.rayleigh_per_km) * density)
+                .extend(air.rayleigh_scale_height_km * height),
+            mie: (mie * density).extend(air.mie_scale_height_km * height),
+            mie_extinction: (mie_extinction * density).extend(forward_bias),
             geometry: Vec4::new(
                 body.visual_radius,
-                1.0 + Self::TOP_SCALE_HEIGHTS * scale_height,
-                0.0,
+                1.0 + Self::TOP_SCALE_HEIGHTS * top_km * height,
+                if air.thick_haze {
+                    Self::REPEATED_SCATTERING
+                } else {
+                    0.0
+                },
                 0.0,
             ),
         }

@@ -138,17 +138,22 @@ pub(super) struct BodySpec {
 /// the Sun (see `render::apply_lighting_preset`).
 pub(super) const SUNLIGHT_LUX: f32 = 1_800.0;
 
-/// How a body's air scatters sunlight: molecules (Rayleigh, which gives the
-/// colour) and haze (Mie, colourless). Each thins by a factor e per scale height.
+/// How a body's air scatters sunlight: molecules (Rayleigh) and haze or
+/// dust (Mie). Each thins by a factor e per scale height.
 #[derive(Clone, Copy)]
 pub(super) struct ScatteringSpec {
     /// Scattering at the surface for red, green and blue light.
     pub(super) rayleigh_per_km: [f32; 3],
     pub(super) rayleigh_scale_height_km: f32,
-    pub(super) mie_per_km: f32,
+    pub(super) mie_per_km: [f32; 3],
+    /// Scattering plus absorption.
+    pub(super) mie_extinction_per_km: [f32; 3],
     pub(super) mie_scale_height_km: f32,
     /// Henyey-Greenstein `g`: 0 scatters evenly, 1 straight ahead.
     pub(super) mie_forward_bias: f32,
+    /// Enough haze that light scattering more than once matters. Without it a
+    /// hazy limb comes out dark.
+    pub(super) thick_haze: bool,
 }
 
 /// A translucent cloud shell drawn just above a body's surface.
@@ -640,7 +645,9 @@ pub(super) const BODIES: [BodySpec; 19] = [
         texture_file: "venus.png",
         clouds: Some(CloudSpec {
             texture_file: "venus_clouds.png",
-            shell_scale: 1.02,
+            // Close to the globe: the deck is translucent, so a gap would show
+            // as a see-through band around the limb.
+            shell_scale: 1.002,
             // Venus's upper atmosphere circles the planet in ~4 days
             // (retrograde), vastly faster than its 243-day surface spin.
             kind: CloudKind::Overcast {
@@ -651,11 +658,21 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 160.20,
             deg_per_day: -1.4813688,
         },
-        mesh_subdivisions: 60,
+        mesh_subdivisions: 256,
         metallic: 0.02,
         roughness: 0.74,
-        atmosphere_scale: 1.05,
-        atmosphere_emissive: [0.8, 0.72, 0.52, 0.08],
+        // Above the cloud deck: CO2 at ~40 mbar, and sulphuric-acid haze whose
+        // scale height Venus Express measured at 2-5.5 km. The haze is kept
+        // thinner than the real one, which the cloud map already shows.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.00065, 0.0015, 0.0037],
+            rayleigh_scale_height_km: 5.0,
+            mie_per_km: [0.05, 0.049, 0.045],
+            mie_extinction_per_km: [0.05; 3],
+            mie_scale_height_km: 4.0,
+            mie_forward_bias: 0.7,
+            thick_haze: true,
+        }),
         physical_radius_km: 6_051.8,
         mass_kg: 4.8675e24,
         orbital_period_days: Some(224.701),
@@ -694,9 +711,11 @@ pub(super) const BODIES: [BodySpec; 19] = [
         scattering: Some(ScatteringSpec {
             rayleigh_per_km: [0.005802, 0.013558, 0.0331],
             rayleigh_scale_height_km: 8.0,
-            mie_per_km: 0.003996,
+            mie_per_km: [0.003996; 3],
+            mie_extinction_per_km: [0.0044; 3],
             mie_scale_height_km: 1.2,
             mie_forward_bias: 0.8,
+            thick_haze: false,
         }),
         physical_radius_km: 6_371.0,
         mass_kg: 5.972e24,
@@ -733,11 +752,20 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 176.630,
             deg_per_day: 350.891982443297,
         },
-        mesh_subdivisions: 56,
+        mesh_subdivisions: 256,
         metallic: 0.02,
         roughness: 0.7,
-        atmosphere_scale: 1.02,
-        atmosphere_emissive: [0.8, 0.35, 0.18, 0.06],
+        // Coefficients from `ScatteringMedium::mars` in bevy_light. The dust
+        // absorbs blue; it is taken to be as well mixed as the gas.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.0000991, 0.000232, 0.000565],
+            rayleigh_scale_height_km: 11.0,
+            mie_per_km: [0.03067, 0.02539, 0.02093],
+            mie_extinction_per_km: [0.03193, 0.03064, 0.03026],
+            mie_scale_height_km: 11.0,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 3_389.5,
         mass_kg: 6.4171e23,
         orbital_period_days: Some(686.98),

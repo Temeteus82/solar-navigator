@@ -11,16 +11,17 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sun: vec4<f32>;
 // Air: rgb = scattering per radius at the surface, w = scale height
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> rayleigh: vec4<f32>;
-// Haze: x = scattering per radius at the surface, y = scale height,
-// z = forward bias of the phase function
+// Haze or dust: the same
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> mie: vec4<f32>;
-// x = planet radius in mesh units, y = top of the air
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> geometry: vec4<f32>;
+// Haze or dust: rgb = scattering plus absorption, w = forward bias of the
+// phase function
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> mie_extinction: vec4<f32>;
+// x = planet radius in mesh units, y = top of the air, z = strength of
+// the light that haze scatters more than once
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> geometry: vec4<f32>;
 
 const PI: f32 = 3.14159265;
 const SAMPLES: i32 = 16;
-// Haze absorbs a little of what it does not scatter.
-const MIE_EXTINCTION: f32 = 1.11;
 
 // Distances along the ray to both crossings of a sphere (x > y: a miss).
 fn sphere_crossings(origin: vec3<f32>, dir: vec3<f32>, radius: f32) -> vec2<f32> {
@@ -87,6 +88,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     var depth = vec3(0.0);
     var rayleigh_light = vec3(0.0);
     var mie_light = vec3(0.0);
+    var mie_repeated = vec3(0.0);
     var near = start;
     for (var i = 1; i <= SAMPLES; i++) {
         // Steps shrink towards the ground, where the air is densest.
@@ -97,25 +99,30 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         near = far;
         let r = length(position);
         let rayleigh_density = exp((1.0 - r) / rayleigh.w) * step;
-        let mie_density = exp((1.0 - r) / mie.y) * step;
-        let step_depth = rayleigh.rgb * rayleigh_density + mie.x * MIE_EXTINCTION * mie_density;
+        let mie_density = exp((1.0 - r) / mie.w) * step;
+        let step_depth = rayleigh.rgb * rayleigh_density + mie_extinction.rgb * mie_density;
 
         let cos_zenith = dot(position, to_sun) / r;
         let sun_depth = rayleigh.rgb * air_to_space(r, cos_zenith, rayleigh.w)
-            + mie.x * MIE_EXTINCTION * air_to_space(r, cos_zenith, mie.y);
+            + mie_extinction.rgb * air_to_space(r, cos_zenith, mie.w);
         let light = exp(-(sun_depth + depth + 0.5 * step_depth));
         rayleigh_light += light * rayleigh_density;
         mie_light += light * mie_density;
+        // Light scattered again gets through haze more easily and has lost its
+        // direction (the octaves of Wrenninge et al. 2013, stopped at one).
+        mie_repeated += sqrt(light) * mie_density;
         depth += step_depth;
     }
 
     // The share of the light that turns from the Sun's direction to the camera's.
     let mu = dot(dir, to_sun);
-    let g = mie.z;
+    let g = mie_extinction.w;
     let rayleigh_phase = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
     let mie_phase = 3.0 / (8.0 * PI) * (1.0 - g * g) * (1.0 + mu * mu)
         / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-    let scattered = rayleigh_light * rayleigh.rgb * rayleigh_phase + mie_light * mie.x * mie_phase;
+    let scattered = rayleigh_light * rayleigh.rgb * rayleigh_phase + mie.rgb
+        * (mie_light * mie_phase
+            + geometry.z * mie_repeated * mie.rgb / mie_extinction.rgb / (4.0 * PI));
 
     // Premultiplied blending: the alpha is how much of what lies behind is lost.
     let transmittance = dot(exp(-depth), vec3(1.0 / 3.0));
