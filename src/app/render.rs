@@ -1,11 +1,11 @@
 use super::asteroids::AsteroidOrbit;
 use super::camera::view_focus_distance;
-use super::materials::{PlanetAtmosphereMaterial, PlanetRingMaterial};
+use super::materials::{PlanetRingMaterial, ScatteringMaterial};
 use super::types::{
     AU_TO_SCENE_UNITS, AppStatus, BODIES, BodyLayer, BodyRuntime, BodyTrails, CameraMode,
     EphemerisResource, LayerKind, LightingRig, MAX_FRAME_RATE, MainCamera, OrbitCameraState,
-    RenderOrigin, RenderSettings, SIDE_PANEL_WIDTH_PX, SimulationState, StarsBackdrop,
-    TRAIL_MAX_POINTS, WorldPosition,
+    RenderOrigin, RenderSettings, SIDE_PANEL_WIDTH_PX, SUNLIGHT_LUX, SimulationState,
+    StarsBackdrop, TRAIL_MAX_POINTS, WorldPosition,
 };
 use super::util::{eclipj2000_to_scene, format_simulation_speed};
 use crate::ephemeris::{OsculatingOrbit, heliocentric_orbit};
@@ -60,7 +60,7 @@ pub(super) fn apply_lighting_preset(
         *transform = Transform::IDENTITY.looking_to(sun_dir, Vec3::Y);
     }
 
-    sky_fill.illuminance = 1_800.0;
+    sky_fill.illuminance = SUNLIGHT_LUX;
     sky_fill.color = Color::srgb(1.0, 0.97, 0.9);
     sky_fill.shadow_maps_enabled = true;
 
@@ -313,21 +313,11 @@ fn render_space(world: DVec3, origin: DVec3) -> Vec3 {
 /// into their `sun_position` uniforms whenever the origin moves.
 pub(super) fn sync_shader_sun_positions(
     render_origin: Res<RenderOrigin>,
-    mut atmosphere_materials: ResMut<Assets<PlanetAtmosphereMaterial>>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
+    mut scattering_materials: ResMut<Assets<ScatteringMaterial>>,
 ) {
     let sun = render_space(DVec3::ZERO, render_origin.0).extend(0.0);
     // Check before taking `&mut`: a mutable access re-uploads the material.
-    let stale_atmospheres: Vec<_> = atmosphere_materials
-        .iter()
-        .filter(|(_, material)| material.sun_position != sun)
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale_atmospheres {
-        if let Some(mut material) = atmosphere_materials.get_mut(id) {
-            material.sun_position = sun;
-        }
-    }
     let stale_rings: Vec<_> = ring_materials
         .iter()
         .filter(|(_, material)| material.sun_position != sun)
@@ -336,6 +326,16 @@ pub(super) fn sync_shader_sun_positions(
     for id in stale_rings {
         if let Some(mut material) = ring_materials.get_mut(id) {
             material.sun_position = sun;
+        }
+    }
+    let stale_scattering: Vec<_> = scattering_materials
+        .iter()
+        .filter(|(_, material)| material.sun.truncate() != sun.truncate())
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale_scattering {
+        if let Some(mut material) = scattering_materials.get_mut(id) {
+            material.sun = sun.truncate().extend(material.sun.w);
         }
     }
 }

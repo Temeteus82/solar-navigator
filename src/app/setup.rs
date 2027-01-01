@@ -1,12 +1,13 @@
 use super::materials::{
-    CloudMask, CloudMaskMaterial, PlanetAtmosphereMaterial, PlanetRingMaterial,
+    CloudMask, CloudMaskMaterial, PlanetRingMaterial, ScatteringMaterial, SunGlowMaterial,
 };
 use super::simulation::position_is_reconstructed;
 use super::types::{
-    AppPaths, AppStatus, BODIES, BodyEntity, BodyLayer, CloudKind, EnvironmentMapFiltered,
-    EphemerisResource, HorizonsSyncResult, HorizonsSyncState, HorizonsSyncTaskInput,
-    HorizonsTargetSample, KM_PER_AU, LayerKind, LightingRig, MainCamera, PlanetTextureEntry,
-    PlanetTextureRegistry, StarsBackdrop, TextureStatus, WorldPosition, model_scale, pole_rotation,
+    AppPaths, AppStatus, BODIES, BodyEntity, BodyKind, BodyLayer, CloudKind,
+    EnvironmentMapFiltered, EphemerisResource, HorizonsSyncResult, HorizonsSyncState,
+    HorizonsSyncTaskInput, HorizonsTargetSample, KM_PER_AU, LayerKind, LightingRig, MainCamera,
+    PlanetTextureEntry, PlanetTextureRegistry, StarsBackdrop, TextureStatus, WorldPosition,
+    model_scale, pole_rotation,
 };
 use super::util::{
     color_from_rgba, eclipj2000_to_scene, equirectangular_to_cubemap_image, linear_from_rgb,
@@ -52,8 +53,9 @@ pub(super) fn setup_scene(
     paths: Res<AppPaths>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut atmosphere_materials: ResMut<Assets<PlanetAtmosphereMaterial>>,
+    mut glow_materials: ResMut<Assets<SunGlowMaterial>>,
     mut ring_materials: ResMut<Assets<PlanetRingMaterial>>,
+    mut scattering_materials: ResMut<Assets<ScatteringMaterial>>,
     mut cloud_materials: ResMut<Assets<CloudMaskMaterial>>,
     mut images: ResMut<Assets<Image>>,
     asset_server: Res<AssetServer>,
@@ -224,30 +226,32 @@ pub(super) fn setup_scene(
             commands.entity(body_entity).insert(NotShadowCaster);
         }
 
-        if spec.atmosphere_scale > 1.0 {
-            let atmosphere_mesh = sphere_mesh(
-                &mut meshes,
-                spec.visual_radius * spec.atmosphere_scale,
-                spec.mesh_subdivisions,
-            );
-
-            let atmosphere_material = atmosphere_materials.add(PlanetAtmosphereMaterial {
-                tint: color_from_rgba(spec.atmosphere_emissive).to_linear(),
-                // density, rim power, forward phase power, brightness
-                params: Vec4::new(
-                    (spec.atmosphere_emissive[3] * 1.75).clamp(0.05, 0.35),
-                    2.4,
-                    8.0,
-                    1.6,
-                ),
-                // Set every frame by `sync_shader_sun_positions`.
-                sun_position: Vec4::ZERO,
-                shell: Vec4::new((1.0 - spec.atmosphere_scale.powi(-2)).sqrt(), 0.0, 0.0, 0.0),
-            });
-
+        if let Some(air) = &spec.scattering {
+            let material = ScatteringMaterial::new(air, spec);
             commands.spawn((
-                Mesh3d(atmosphere_mesh),
-                MeshMaterial3d(atmosphere_material),
+                Mesh3d(sphere_mesh(
+                    &mut meshes,
+                    material.mesh_radius(),
+                    spec.mesh_subdivisions,
+                )),
+                MeshMaterial3d(scattering_materials.add(material)),
+                Transform::default(),
+                WorldPosition::default(),
+                BodyLayer {
+                    index,
+                    kind: LayerKind::Atmosphere,
+                },
+                NotShadowCaster,
+            ));
+        } else if spec.kind == BodyKind::Star {
+            let material = SunGlowMaterial::new(spec);
+            commands.spawn((
+                Mesh3d(sphere_mesh(
+                    &mut meshes,
+                    material.mesh_radius(),
+                    spec.mesh_subdivisions,
+                )),
+                MeshMaterial3d(glow_materials.add(material)),
                 Transform::default(),
                 WorldPosition::default(),
                 BodyLayer {

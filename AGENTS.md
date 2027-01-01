@@ -158,7 +158,7 @@ src/
     render.rs        — Update systems: lighting presets, visibility, window title
     asteroids.rs     — Procedural asteroid belt: Keplerian swarm spawn + per-frame update
     clouds.rs        — Earth's daily cloud mask from NASA GIBS (SPICE only): fetch, disk cache
-    materials.rs     — PlanetAtmosphereMaterial, PlanetRingMaterial, CloudMaskMaterial (WESL)
+    materials.rs     — ScatteringMaterial, SunGlowMaterial, PlanetRingMaterial, CloudMaskMaterial (WESL)
     ui.rs            — egui side panel (EguiPrimaryContextPass schedule)
     theme.rs         — egui panel styling
     raytracing.rs    — experimental Solari lighting (`--features raytracing`; see docs/raytracing-notes.md)
@@ -399,7 +399,11 @@ Custom shaders are **WESL** (`.wesl`): since Bevy 0.20 a `.wgsl` file goes to wg
 builds (one `failed to create shader module` error in the log). Write
 `import bevy_pbr::render::forward_io::VertexOutput;` and `@group(constants::MATERIAL_BIND_GROUP)`.
 
-`PlanetAtmosphereMaterial` (`materials.rs`) uses `assets/shaders/planet_atmosphere.wesl`. It is rendered front-face-culled with additive blending and no depth write, creating a limb-glow halo. The `params` uniform encodes `(density, rim_power, forward_phase_power, brightness)`. Because only back faces are drawn, every visible normal points away from the viewer; the `shell` uniform carries the grazing-ray value the shader needs to fade the glow from the planet's limb out to the shell's edge.
+Bodies with `BodySpec::scattering` (every planet but Mercury) use `ScatteringMaterial`
+(`atmosphere_scattering.wesl`), ray-marched air over the disc and past the limb. Give them a high
+`mesh_subdivisions`, or facets show at the limb. The Sun's corona is `SunGlowMaterial`
+(`sun_glow.wesl`). Both shaders work in body radii from the body's centre, which they read from the
+mesh transform, and both follow the panel's "Atmosphere halos" toggle.
 
 The orbit rings (`render.rs:draw_orbit_paths`) are the ellipses `ephemeris::heliocentric_orbit`
 returns for each body on the current date, turned and scaled slightly (`orbit_ring`) to pass through

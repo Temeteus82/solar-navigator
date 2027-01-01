@@ -113,8 +113,8 @@ pub(super) struct BodySpec {
     pub(super) metallic: f32,
     pub(super) roughness: f32,
     pub(super) emissive: [f32; 3],
-    pub(super) atmosphere_scale: f32,
-    pub(super) atmosphere_emissive: [f32; 4],
+    /// Air that scatters sunlight.
+    pub(super) scattering: Option<ScatteringSpec>,
     // Physical info shown in the body details panel (not used for physics/rendering).
     pub(super) physical_radius_km: f64,
     pub(super) mass_kg: f64,
@@ -132,12 +132,34 @@ pub(super) struct BodySpec {
     pub(super) map: MapLayout,
 }
 
+/// The directional light's strength. Planets are lit alike at any distance from
+/// the Sun (see `render::apply_lighting_preset`).
+pub(super) const SUNLIGHT_LUX: f32 = 1_800.0;
+
+/// How a body's air scatters sunlight: molecules (Rayleigh) and haze or
+/// dust (Mie). Each thins by a factor e per scale height.
+#[derive(Clone, Copy)]
+pub(super) struct ScatteringSpec {
+    /// Scattering at the surface for red, green and blue light.
+    pub(super) rayleigh_per_km: [f32; 3],
+    pub(super) rayleigh_scale_height_km: f32,
+    pub(super) mie_per_km: [f32; 3],
+    /// Scattering plus absorption.
+    pub(super) mie_extinction_per_km: [f32; 3],
+    pub(super) mie_scale_height_km: f32,
+    /// Henyey-Greenstein `g`: 0 scatters evenly, 1 straight ahead.
+    pub(super) mie_forward_bias: f32,
+    /// Enough haze that light scattering more than once matters. Without it a
+    /// hazy limb comes out dark.
+    pub(super) thick_haze: bool,
+}
+
 /// A translucent cloud shell drawn just above a body's surface.
 #[derive(Clone, Copy)]
 pub(super) struct CloudSpec {
     pub(super) texture_file: &'static str,
     /// Shell radius as a multiple of the body's radius; keep it below the
-    /// atmosphere-glow halo (`atmosphere_scale`).
+    /// top of the body's air.
     pub(super) shell_scale: f32,
     pub(super) kind: CloudKind,
 }
@@ -553,8 +575,7 @@ const DEFAULT_BODY: BodySpec = BodySpec {
     metallic: 0.0,
     roughness: 0.0,
     emissive: [0.0; 3],
-    atmosphere_scale: 0.0,
-    atmosphere_emissive: [0.0; 4],
+    scattering: None,
     physical_radius_km: 0.0,
     mass_kg: 0.0,
     orbital_period_days: None,
@@ -583,8 +604,6 @@ pub(super) const BODIES: [BodySpec; 19] = [
         metallic: 0.0,
         roughness: 0.6,
         emissive: [2.4, 1.7, 0.9],
-        atmosphere_scale: 1.12,
-        atmosphere_emissive: [0.95, 0.66, 0.24, 0.12],
         physical_radius_km: 695_700.0,
         mass_kg: 1.989e30,
         pole_ra_dec_deg: [286.13, 63.87],
@@ -620,7 +639,9 @@ pub(super) const BODIES: [BodySpec; 19] = [
         texture_file: "venus.png",
         clouds: Some(CloudSpec {
             texture_file: "venus_clouds.png",
-            shell_scale: 1.02,
+            // Close to the globe: the deck is translucent, so a gap would show
+            // as a see-through band around the limb.
+            shell_scale: 1.002,
             // Venus's upper atmosphere circles the planet in ~4 days
             // (retrograde), vastly faster than its 243-day surface spin.
             kind: CloudKind::Overcast {
@@ -631,11 +652,21 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 160.20,
             deg_per_day: -1.4813688,
         },
-        mesh_subdivisions: 60,
+        mesh_subdivisions: 256,
         metallic: 0.02,
         roughness: 0.74,
-        atmosphere_scale: 1.05,
-        atmosphere_emissive: [0.8, 0.72, 0.52, 0.08],
+        // Above the cloud deck: CO2 at ~40 mbar, and sulphuric-acid haze whose
+        // scale height Venus Express measured at 2-5.5 km. The haze is kept
+        // thinner than the real one, which the cloud map already shows.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.00065, 0.0015, 0.0037],
+            rayleigh_scale_height_km: 5.0,
+            mie_per_km: [0.05, 0.049, 0.045],
+            mie_extinction_per_km: [0.05; 3],
+            mie_scale_height_km: 4.0,
+            mie_forward_bias: 0.7,
+            thick_haze: true,
+        }),
         physical_radius_km: 6_051.8,
         mass_kg: 4.8675e24,
         orbital_period_days: Some(224.701),
@@ -665,11 +696,21 @@ pub(super) const BODIES: [BodySpec; 19] = [
             kind: CloudKind::Weather,
         }),
         spin: SpinModel::EarthRotationAngle,
-        mesh_subdivisions: 64,
+        // Fine enough that the globe's flat facets do not show through the air
+        // at its limb.
+        mesh_subdivisions: 256,
         metallic: 0.05,
         roughness: 0.52,
-        atmosphere_scale: 1.03,
-        atmosphere_emissive: [0.32, 0.58, 1.0, 0.09],
+        // Sea-level values from Hillaire 2020, table 1.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.005802, 0.013558, 0.0331],
+            rayleigh_scale_height_km: 8.0,
+            mie_per_km: [0.003996; 3],
+            mie_extinction_per_km: [0.0044; 3],
+            mie_scale_height_km: 1.2,
+            mie_forward_bias: 0.8,
+            thick_haze: false,
+        }),
         physical_radius_km: 6_371.0,
         mass_kg: 5.972e24,
         orbital_period_days: Some(365.256),
@@ -705,11 +746,20 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 176.630,
             deg_per_day: 350.891982443297,
         },
-        mesh_subdivisions: 56,
+        mesh_subdivisions: 256,
         metallic: 0.02,
         roughness: 0.7,
-        atmosphere_scale: 1.02,
-        atmosphere_emissive: [0.8, 0.35, 0.18, 0.06],
+        // Coefficients from `ScatteringMedium::mars` in bevy_light. The dust
+        // absorbs blue; it is taken to be as well mixed as the gas.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.0000991, 0.000232, 0.000565],
+            rayleigh_scale_height_km: 11.0,
+            mie_per_km: [0.03067, 0.02539, 0.02093],
+            mie_extinction_per_km: [0.03193, 0.03064, 0.03026],
+            mie_scale_height_km: 11.0,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 3_389.5,
         mass_kg: 6.4171e23,
         orbital_period_days: Some(686.98),
@@ -784,11 +834,23 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 284.95,
             deg_per_day: 870.536,
         },
-        mesh_subdivisions: 72,
+        mesh_subdivisions: 256,
         metallic: 0.0,
         roughness: 0.6,
-        atmosphere_scale: 1.01,
-        atmosphere_emissive: [0.8, 0.68, 0.42, 0.04],
+        // The giants' air: hydrogen above the 0.1 bar level. Their maps show
+        // them through the air below that, so adding it again would wash their
+        // colours out. Its scattering is scaled from
+        // Earth's by refractive index and density, with temperatures and scale
+        // heights from NASA's fact sheets. The haze is set by eye.
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.00023, 0.00054, 0.00132],
+            rayleigh_scale_height_km: 27.0,
+            mie_per_km: [0.0012, 0.00116, 0.00106],
+            mie_extinction_per_km: [0.0012; 3],
+            mie_scale_height_km: 27.0,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 69_911.0,
         mass_kg: 1.898e27,
         orbital_period_days: Some(4332.589),
@@ -887,11 +949,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 38.90,
             deg_per_day: 810.7939024,
         },
-        mesh_subdivisions: 72,
+        mesh_subdivisions: 256,
         metallic: 0.0,
         roughness: 0.62,
-        atmosphere_scale: 1.01,
-        atmosphere_emissive: [0.82, 0.74, 0.55, 0.04],
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.00028, 0.00066, 0.00162],
+            rayleigh_scale_height_km: 59.5,
+            mie_per_km: [0.0015, 0.00144, 0.00126],
+            mie_extinction_per_km: [0.0015; 3],
+            mie_scale_height_km: 59.5,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 58_232.0,
         mass_kg: 5.683e26,
         orbital_period_days: Some(10_759.22),
@@ -914,11 +983,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 203.81,
             deg_per_day: -501.1600928,
         },
-        mesh_subdivisions: 64,
+        mesh_subdivisions: 256,
         metallic: 0.0,
         roughness: 0.45,
-        atmosphere_scale: 1.02,
-        atmosphere_emissive: [0.52, 0.82, 0.92, 0.05],
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.0005, 0.00117, 0.00284],
+            rayleigh_scale_height_km: 27.7,
+            mie_per_km: [0.0006; 3],
+            mie_extinction_per_km: [0.0006; 3],
+            mie_scale_height_km: 27.7,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 25_362.0,
         mass_kg: 8.681e25,
         orbital_period_days: Some(30_688.5),
@@ -937,11 +1013,18 @@ pub(super) const BODIES: [BodySpec; 19] = [
             w0_deg: 249.978,
             deg_per_day: 541.1397757,
         },
-        mesh_subdivisions: 64,
+        mesh_subdivisions: 256,
         metallic: 0.0,
         roughness: 0.5,
-        atmosphere_scale: 1.02,
-        atmosphere_emissive: [0.32, 0.46, 0.96, 0.06],
+        scattering: Some(ScatteringSpec {
+            rayleigh_per_km: [0.00053, 0.00123, 0.00302],
+            rayleigh_scale_height_km: 19.7,
+            mie_per_km: [0.0008; 3],
+            mie_extinction_per_km: [0.0008; 3],
+            mie_scale_height_km: 19.7,
+            mie_forward_bias: 0.65,
+            thick_haze: true,
+        }),
         physical_radius_km: 24_622.0,
         mass_kg: 1.024e26,
         orbital_period_days: Some(60_182.0),
