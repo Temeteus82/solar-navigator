@@ -1,5 +1,8 @@
 [env]
 CSPICE_DIR = { value = "vendor/cspice/cspice", relative = true }
+# Matches LSMinimumSystemVersion in scripts/package_macos_arm64.sh. The vendored CSPICE
+# needs 12+; rustc's default of 11 makes the linker warn for each of its objects.
+MACOSX_DEPLOYMENT_TARGET = "13.0"
 
 [target.aarch64-apple-darwin]
 linker = "scripts/linker-wrapper.sh"
